@@ -107,9 +107,11 @@ services:
   az-local:
     environment:
       - WARP_ENABLED=1
+      # - IPV6_ENABLED=1  # Include services/antizapret/docker-compose.tundra.yml in Compose.
       - WARP_PROTOCOL=WireGuard
       - WARP_PORT=500
 
   # az-world:
   #   environment:
   #     - WARP_ENABLED=1
+  #     - IPV6_ENABLED=1  # Requires a dual-stack docker_gwbridge in Swarm.

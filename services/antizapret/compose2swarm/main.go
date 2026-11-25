@@ -82,6 +82,16 @@ func main() {
 		service.DependsOn = nil // Swarm ignores depends_on
 		service.Devices = nil   // Swarm does not support devices
 
+		// Each task has its own network namespace, independent of host forwarding.
+		if service.Name == "az-local" || service.Name == "az-world" {
+			if enabled := service.Environment["IPV6_ENABLED"]; enabled != nil && *enabled == "1" {
+				if service.Sysctls == nil {
+					service.Sysctls = make(map[string]string)
+				}
+				service.Sysctls["net.ipv6.conf.all.forwarding"] = "1"
+			}
+		}
+
 		// Convert restart only when no Swarm restart policy was supplied.
 		if service.Restart != "" && (service.Deploy == nil || service.Deploy.RestartPolicy == nil) {
 			var condition string

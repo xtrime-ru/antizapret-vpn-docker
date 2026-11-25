@@ -69,6 +69,7 @@ services:
       - WARP_PORT=${WARP_PORT:-500}
       - ZAPRET_ENABLED=0
       - ZAPRET_CONFIG
+      - IPV6_ENABLED=${IPV6_ENABLED:-0}
       - |
         IPS_URL=
         https://xtrime-ru.github.io/antizapret-vpn-docker/lists/ips.txt;

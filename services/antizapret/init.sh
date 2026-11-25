@@ -3,6 +3,7 @@
 set -e
 set -x
 
+IPV6_ENABLED=${IPV6_ENABLED:-0}
 WARP_PROTOCOL=${WARP_PROTOCOL:-WireGuard}
 WARP_PORT=${WARP_PORT:-500}
 
@@ -56,6 +57,12 @@ checksum_files /root/antizapret/result/* /root/antizapret/config/custom/* > /dev
 
 # Prepare iptables for dnsmap.py
 CHAIN=dnsmap
+# Never send unmapped VIPs to the uplink. The first host is reserved for DNS.
+dns_address=$(ipcalc "$AZ_SUBNET" | awk '/HostMin:/ {print $2}')
+for hook in FORWARD OUTPUT; do
+    iptables -A "$hook" -d "$AZ_SUBNET" ! -o tundra \
+        -m conntrack ! --ctstate DNAT ! --ctorigdst "$dns_address" -j DROP
+done
 iptables -t nat -N "$CHAIN"
 iptables -t nat -A PREROUTING -d "${AZ_SUBNET}" -j "$CHAIN"
 iptables -t nat -A OUTPUT -d "${AZ_SUBNET}" -j "$CHAIN"
@@ -68,6 +75,9 @@ IPTABLES_SAVE="/root/antizapret/iptables/$HOSTNAME.rules"
 
 set +x
 if [ "$IPTABLES_SAVE_DISABLED" != "1" ] && [ -f "$IPTABLES_SAVE" ]; then
+  if [ "$IPV6_ENABLED" != 1 ] && grep -q 'dnsmap:siit:' "$IPTABLES_SAVE"; then
+    sed -i '/dnsmap:siit:/d' "$IPTABLES_SAVE"
+  fi
   LINES=$(wc -l < "$IPTABLES_SAVE")
   echo "restoring iptables rules: $LINES"
   if [ "$LINES" -gt 130000 ]; then
@@ -165,4 +175,42 @@ if ! timeout --foreground --kill-after=5s 5m /usr/bin/doall --defer-update; then
     fi
 fi
 
-exec /usr/bin/dnsmap --tcp -a 0.0.0.0 --iprange "$AZ_SUBNET" --asn-file "$ASN_FILES"
+set -- --tcp -a 0.0.0.0 --iprange "$AZ_SUBNET" --asn-file "$ASN_FILES"
+if [ "$IPV6_ENABLED" = 1 ]; then
+    prefix=fd64::/96
+    die() { echo "$*" >&2; exit 1; }
+    grep -qx 1 /proc/sys/net/ipv6/conf/all/forwarding ||
+        die 'IPV6_ENABLED=1 requires net.ipv6.conf.all.forwarding=1'
+    # Local route lookup only. No packets are sent to the documentation address.
+    dev=$(ip -6 route get 2001:db8::1 | awk '{for(i=1;i<NF;i++) if($i=="dev") {print $(i+1); exit}}')
+    [ -n "$dev" ] || die 'IPV6_ENABLED=1 requires an IPv6 route'
+    if [ "$WARP_ENABLED" = 1 ]; then
+        [ "$dev" = CloudflareWARP ] || die "Expected IPv6 via CloudflareWARP, got $dev"
+        # Keep virtual destinations and ICMP from the translator on Tundra.
+        ip rule add priority 100 to "$AZ_SUBNET" lookup main
+        ip rule add priority 100 to 192.0.0.8 lookup main
+        ip -6 rule add priority 100 to "$prefix" lookup main
+    fi
+    read -r mtu < "/sys/class/net/$dev/mtu"
+
+    # Compose passes the device through. Swarm needs a device node in the task.
+    if [ ! -c /dev/net/tun ]; then
+        mkdir -p /dev/net
+        mknod -m 0666 /dev/net/tun c 10 200
+    fi
+    tundra-nat64 mktun
+    ip link set dev tundra up
+    ip6tables -I FORWARD -d "$prefix" -j DROP
+    ip6tables -I FORWARD -d "$prefix" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    ip6tables -I FORWARD -i tundra ! -o "$dev" -j DROP
+    ip6tables -t nat -A POSTROUTING -s "$prefix" -o "$dev" -j MASQUERADE
+    iptables -t mangle -A FORWARD -o tundra -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+    ip -6 route replace "$prefix" dev tundra
+    ip route replace 192.0.0.8/32 dev tundra
+
+    # IPv4 DNAT runs before routing. Send remaining VIPs through Tundra,
+    # allowing for the larger IPv6 header on the uplink.
+    ip route replace "$AZ_SUBNET" dev tundra mtu "$((mtu - 20))"
+    set -- "$@" --tundra
+fi
+exec /usr/bin/dnsmap "$@"
