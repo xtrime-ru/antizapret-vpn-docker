@@ -8,19 +8,89 @@ from urllib.parse import quote
 
 from collections import deque, namedtuple
 from copy import copy
-from ipaddress import IPv4Network
+from grp import getgrnam
+from ipaddress import IPv4Address, IPv4Network, IPv6Address, IPv6Network
+from itertools import zip_longest
+from pathlib import Path
+from socketserver import StreamRequestHandler, ThreadingUnixStreamServer
 
 import idna
 import maxminddb
 
-from dnslib import DNSQuestion, DNSRecord, RCODE, QTYPE, A, HTTPS, RR
+from dnslib import DNSQuestion, DNSRecord, RCODE, QTYPE, A, HTTPS, RR, RDMAP
 from dnslib.server import DNSServer, DNSHandler, BaseResolver, DNSLogger
 
+
+# SVCB and HTTPS share the RFC 9460 wire format. dnslib only registers HTTPS.
+RDMAP.setdefault('SVCB', HTTPS)
 
 AsnMatchRules = namedtuple('AsnMatchRules', (
     'asn_rules', 'substring_rules', 'regex_rules', 'domain_rules'
 ), defaults=((),))
 MappingRequest = namedtuple('MappingRequest', ('real_addr', 'fake_addr', 'event'))
+
+
+SIIT_COMMENT_PREFIX = 'dnsmap:siit:v1:'
+SIIT_DESTINATIONS = IPv6Network('2000::/3')
+TUNDRA_CACHE_LIFETIME = 60
+
+
+class TundraHandler(StreamRequestHandler):
+    """Tundra external address translation protocol v1, one stream per worker."""
+    MESSAGE = struct.Struct('!2sBBI16s16s')
+    PREFIX = IPv6Address('fd64::').packed[:12]
+    SIGNATURE = b'T\x01'
+    RESPONSE, ERROR = 0x80, 0x40
+    V4_MAIN, V4_ICMP, V6_MAIN, V6_ICMP = 1, 2, 3, 4
+
+    def handle(self):
+        try:
+            while True:
+                data = self.rfile.read(self.MESSAGE.size)
+                if len(data) != self.MESSAGE.size:
+                    return
+                self.wfile.write(self.translate(data))
+        except OSError:
+            return
+
+    def translate(self, data):
+        signature, kind, lifetime, msg_id, src, dst = self.MESSAGE.unpack(data)
+
+        def error():
+            flags = self.RESPONSE | self.ERROR | (kind & 0x1f)
+            return self.MESSAGE.pack(self.SIGNATURE, flags, 0, msg_id, b'', b'')
+
+        if signature != self.SIGNATURE or lifetime or kind not in (1, 2, 3, 4):
+            return error()
+
+        # ICMP errors quote the original packet, reversing client and site.
+        client_first = kind in (self.V4_MAIN, self.V6_ICMP)
+        client, site = (src, dst) if client_first else (dst, src)
+        resolver = self.server.resolver
+        ttl = TUNDRA_CACHE_LIFETIME
+        if kind in (self.V4_MAIN, self.V4_ICMP):
+            if any(client[4:]) or any(site[4:]):
+                return error()
+            with resolver.mapping_lock:
+                real = resolver.siit_by_vip.get(str(IPv4Address(site[:4])))
+            if not real:
+                return error()
+            client, site = self.PREFIX + client[:4], IPv6Address(real).packed
+        else:
+            if not client.startswith(self.PREFIX):
+                return error()
+            client = client[12:]
+            vip = resolver.get_mapping(str(IPv6Address(site)))
+            if vip:
+                site = IPv4Address(vip).packed
+            elif kind == self.V6_MAIN:
+                # ICMPv6 routers have no VIP. Tundra rejects its own router.ipv4
+                # in external replies. The subnet base is routed but never allocated.
+                site, ttl = resolver.iprange.network_address.packed, 0
+            else:
+                return error()
+        src, dst = (client, site) if client_first else (site, client)
+        return self.MESSAGE.pack(self.SIGNATURE, self.RESPONSE | kind, ttl, msg_id, src, dst)
 
 
 class DoHError(Exception):
@@ -64,7 +134,7 @@ class ProxyResolver(BaseResolver):
                  resolver_client_id,asn_file,asn_database,tablename='dnsmap',
                  asn_database_reader=None, iptables_runner=None,
                  connection_factory=None, load_existing_mappings=True,
-                 mapping_batch_delay=MAPPING_BATCH_DELAY):
+                 mapping_batch_delay=MAPPING_BATCH_DELAY, tundra_socket=None):
         self.address = address
         self.port = port
         self.timeout = timeout
@@ -100,16 +170,63 @@ class ProxyResolver(BaseResolver):
         self.mapping_batch_running = False
         self.mapping_stopping = False
 
-        # Load existing mappings
+        self.siit_by_vip = {}
         if load_existing_mappings:
-            get_mappings = "iptables -w -t nat -nL dnsmap | awk '{if (NR<3) {next}; sub(/to:/, \"\", $6); print $5,$6}'"
-            output = subprocess.check_output(get_mappings, shell=True, encoding='utf-8')
-            for mapped in output.split("\n"):
-                if mapped:
-                    fake_addr, real_addr = mapped.split(' ')
-                    if not self.add_mapping(real_addr, fake_addr):
-                        print("ERROR: Failed to load mapping {} to {}, ignoring".format(fake_addr, real_addr))
-        #self.unassigned_addresses.remove()
+            self.load_mappings()
+
+        self.tundra_server = None
+        if tundra_socket:
+            server = None
+            try:
+                if Path(tundra_socket).is_socket():
+                    os.unlink(tundra_socket)
+                server = ThreadingUnixStreamServer(tundra_socket, TundraHandler)
+                server.daemon_threads = True
+                server.resolver = self
+                # Tundra connects after dropping privileges to nobody:nogroup.
+                if os.geteuid() == 0:
+                    os.chown(tundra_socket, -1, getgrnam('nogroup').gr_gid)
+                os.chmod(tundra_socket, 0o660)
+                threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+                self.tundra_server = server
+            except (OSError, KeyError) as error:
+                if server:
+                    server.server_close()
+                    Path(tundra_socket).unlink(missing_ok=True)
+                raise RuntimeError(f'Cannot initialize Tundra socket {tundra_socket}') from error
+
+    def load_mappings(self):
+        rules = subprocess.check_output(
+            ['iptables', '-w', '-t', 'nat', '-S', self.tablename], encoding='utf-8'
+        )
+        free = dict.fromkeys(self.unassigned_addresses)
+        for line in rules.splitlines():
+            parts = line.split()
+            if parts[:2] != ['-A', self.tablename]:
+                continue
+            options = dict(zip(parts[2::2], parts[3::2]))
+            vip = options.get('-d', '').removesuffix('/32')
+            if vip not in free:
+                continue
+            del free[vip]
+            try:
+                if options['-j'] == 'DNAT':
+                    address = IPv4Address(options['--to-destination'])
+                elif options['-j'] == 'RETURN':
+                    comment = options['--comment'].strip('"')
+                    if not comment.startswith(SIIT_COMMENT_PREFIX):
+                        continue
+                    address = IPv6Address(comment.removeprefix(SIIT_COMMENT_PREFIX))
+                    if address not in SIIT_DESTINATIONS:
+                        continue
+                else:
+                    continue
+            except (KeyError, ValueError):
+                print('Ignoring invalid mapping: {}'.format(line))
+                continue
+            if str(address) not in self.ipmap:
+                self.record_mapping(str(address), vip)
+        self.unassigned_addresses = deque(free)
 
     @staticmethod
     def organization_substring_rule(line):
@@ -239,6 +356,11 @@ class ProxyResolver(BaseResolver):
                         connection.close()
 
     def close(self):
+        if self.tundra_server is not None:
+            self.tundra_server.shutdown()
+            self.tundra_server.server_close()
+            Path(self.tundra_server.server_address).unlink(missing_ok=True)
+            self.tundra_server = None
         with self.mapping_condition:
             self.mapping_stopping = True
             self.mapping_condition.notify_all()
@@ -331,28 +453,17 @@ class ProxyResolver(BaseResolver):
             return False
 
         self.ipmap.clear()
+        self.siit_by_vip.clear()
         self.unassigned_addresses = self.new_unassigned_addresses()
         print('Fake IP address range exhausted. All mappings were cleared.')
         return True
 
-    def add_mapping(self, real_addr, fake_addr=None):
-        if fake_addr:
-            with self.mapping_lock:
-                existing_fake_addr = self.get_mapping(real_addr)
-                if existing_fake_addr:
-                    print("ERROR: Real addr {} is already mapped to {}, ignoring duplicate mapping to {}".format(
-                        real_addr, existing_fake_addr, fake_addr
-                    ))
-                    return True
-                try:
-                    self.unassigned_addresses.remove(fake_addr)
-                    self.ipmap[real_addr] = fake_addr
-                    print('Mapping {} to {}'.format(fake_addr, real_addr))
-                except ValueError:
-                    print("ERROR: Fake addr {} not in unassigned addresses list".format(fake_addr))
-                    return False
-                return True
+    def record_mapping(self, real_addr, fake_addr):
+        self.ipmap[real_addr] = fake_addr
+        if ':' in real_addr:
+            self.siit_by_vip[fake_addr] = real_addr
 
+    def add_mapping(self, real_addr):
         return self.add_mappings([real_addr]).get(real_addr, False)
 
     def add_mappings(self, real_addresses):
@@ -426,12 +537,13 @@ class ProxyResolver(BaseResolver):
                 self.mapping_batch = []
 
             rules = ['*nat']
-            rules.extend(
-                '-A {} -d {} -j DNAT --to-destination {}'.format(
-                    self.tablename, request.fake_addr, request.real_addr
-                )
-                for request in batch
-            )
+            for request in batch:
+                if ':' in request.real_addr:
+                    # The VIP subnet already routes to Tundra. Persist only the address pair.
+                    action = f'-m comment --comment "{SIIT_COMMENT_PREFIX}{request.real_addr}" -j RETURN'
+                else:
+                    action = f'-j DNAT --to-destination {request.real_addr}'
+                rules.append(f'-A {self.tablename} -d {request.fake_addr} {action}')
             rules.extend(('COMMIT', ''))
             command = ['iptables-restore', '--wait', '--noflush']
             try:
@@ -455,7 +567,7 @@ class ProxyResolver(BaseResolver):
                 for request in batch:
                     self.pending_mappings.pop(request.real_addr, None)
                     if success:
-                        self.ipmap[request.real_addr] = request.fake_addr
+                        self.record_mapping(request.real_addr, request.fake_addr)
                         print('Mapping {} to {}'.format(request.fake_addr, request.real_addr))
                     else:
                         self.unassigned_addresses.appendleft(request.fake_addr)
@@ -468,7 +580,7 @@ class ProxyResolver(BaseResolver):
 
     def resolve_by_asn(self, request, filtered_reply):
         address_request = request
-        if request.q.qtype == QTYPE.HTTPS:
+        if request.q.qtype in (QTYPE.HTTPS, QTYPE.SVCB):
             question = DNSQuestion(request.q.qname, QTYPE.A, request.q.qclass)
             address_request = DNSRecord(header=copy(request.header), q=question, ar=request.ar)
 
@@ -481,6 +593,10 @@ class ProxyResolver(BaseResolver):
             reply = request.reply(aa=0)
             reply.header.rcode = addresses.header.rcode
             return reply
+        # A NODATA may still be an IPv6-only site. For unlisted dual-stack
+        # sites, keep REFUSED so that CoreDNS can select the next exit.
+        if address_request is request and not any(rr.rtype == QTYPE.A for rr in addresses.rr):
+            return addresses
         hostname = str(request.q.qname)
         if not any(record.rtype == QTYPE.A and self.is_blocked_asn(str(record.rdata), hostname)
                    for record in addresses.rr):
@@ -502,20 +618,42 @@ class ProxyResolver(BaseResolver):
         address_hints = {4, 6}
         records = []
         for record in upstream_reply.rr:
-            if record.rtype != QTYPE.HTTPS:
+            if record.rtype != request.q.qtype:
                 continue
             data = record.rdata
             mandatory = next((value for key, value in data.params if key == 0), b'')
             if len(mandatory) % 2 or any(key in address_hints for key, in struct.iter_unpack('!H', mandatory)):
                 continue
             params = [(key, value) for key, value in data.params if key not in address_hints]
-            records.append(RR(record.rname, QTYPE.HTTPS, record.rclass, record.ttl,
+            records.append(RR(record.rname, record.rtype, record.rclass, record.ttl,
                               HTTPS(data.priority, data.target, params)))
 
         if records:
             aliases = [record for record in upstream_reply.rr if record.rtype == QTYPE.CNAME]
             reply.add_answer(*aliases, *records)
         return reply
+
+    def _is_tundra_ready(self):
+        if self.tundra_server is None:
+            return False
+        try:
+            with open('/sys/class/net/tundra/carrier') as carrier:
+                return carrier.read().strip() == '1'
+        except OSError:
+            return False
+
+    def resolve_ipv6(self, request):
+        question = DNSQuestion(request.q.qname, QTYPE.AAAA, request.q.qclass)
+        reply = self.query_doh(DNSRecord(q=question), self.resolver_client_id)
+        if reply.header.rcode != RCODE.NOERROR:
+            return []
+        targets = []
+        for record in reply.rr:
+            if record.rtype == QTYPE.AAAA:
+                address = IPv6Address(str(record.rdata))
+                if address in SIIT_DESTINATIONS:
+                    targets.append(str(address))
+        return targets
 
     def resolve(self,request,handler):
         try:
@@ -526,57 +664,50 @@ class ProxyResolver(BaseResolver):
                 reply.add_answer(RR(request.q.qname, QTYPE.A, rdata=A('127.0.0.1')))
                 return reply
 
-            reply = self.query_doh(request, self.client_id)
-
-            if request.q.qtype == QTYPE.AAAA:
+            qtype = request.q.qtype
+            if qtype == QTYPE.AAAA:
                 return request.reply()
-            if request.q.qtype in (QTYPE.A, QTYPE.HTTPS) and reply.header.rcode == RCODE.REFUSED:
-                reply = self.resolve_by_asn(request, reply)
-            if request.q.qtype == QTYPE.HTTPS:
+
+            filtered = self.query_doh(request, self.client_id)
+            filtered.header.id = request.header.id
+            reply = filtered
+            if qtype in (QTYPE.A, QTYPE.HTTPS, QTYPE.SVCB) and reply.header.rcode == RCODE.REFUSED:
+                reply = self.resolve_by_asn(request, filtered)
+                reply.header.id = request.header.id
+            if qtype in (QTYPE.HTTPS, QTYPE.SVCB):
                 return self.filter_https_reply(request, reply)
-
-            if request.q.qtype == QTYPE.A:
-                print('GOT A')
-
-                if reply.header.rcode != RCODE.NOERROR or not any(record.rtype == QTYPE.A for record in reply.rr):
-                    return reply
-
-                newrr = []
-                for record in reply.rr:
-                    if record.rtype == QTYPE.CNAME:
-                        continue
-                    newrr.append(record)
-                reply.rr = newrr
-
-                real_addresses = [
-                    str(record.rdata)
-                    for record in reply.rr
-                    if record.rtype == QTYPE.A
-                ]
-                mappings = self.add_mappings(real_addresses)
-
-                for record in reply.rr:
-                    if record.rtype != QTYPE.A:
-                        continue
-
-                    # print(dir(record))
-                    # print(type(record.rdata))
-
-                    real_addr = str(record.rdata)
-                    fake_addr = mappings.get(real_addr)
-                    if not fake_addr:
-                        print("No fake_addr, something went wrong!")
-                        reply = request.reply()
-                        reply.header.rcode = getattr(RCODE,'SERVFAIL')
-                        return reply
-
-                    record.rdata = A(fake_addr)
-                    record.rname = request.q.qname
-                    record.ttl = 300
-                    # print(a.rdata)
+            if qtype != QTYPE.A or reply.header.rcode != RCODE.NOERROR:
                 return reply
 
-            # print(reply)
+            ipv4 = [str(rr.rdata) for rr in reply.rr if rr.rtype == QTYPE.A]
+            ipv6 = []
+            if self._is_tundra_ready():
+                try:
+                    ipv6 = self.resolve_ipv6(request)
+                except (DoHError, OSError, http.client.HTTPException, ValueError):
+                    if not ipv4:
+                        raise
+            if not ipv6 and not ipv4:
+                return filtered
+
+            if ipv6 and ipv4:
+                # A pool reset between batches would invalidate the first family.
+                pairs = zip_longest(dict.fromkeys(ipv6), dict.fromkeys(ipv4))
+                mixed = [address for pair in pairs for address in pair if address]
+                candidates = (mixed, ipv4, ipv6)
+            else:
+                candidates = (ipv6 or ipv4,)
+
+            for addresses in candidates:
+                mappings = self.add_mappings(addresses)
+                if mappings and all(mappings.values()):
+                    reply = request.reply(aa=0)
+                    reply.header.ad = 0
+                    for vip in mappings.values():
+                        reply.add_answer(RR(request.q.qname, QTYPE.A, ttl=300, rdata=A(vip)))
+                    return reply
+            reply = request.reply()
+            reply.header.rcode = RCODE.SERVFAIL
         except Exception as error:
             self.log_processing_error(error)
             reply = request.reply()
@@ -641,7 +772,6 @@ def send_udp(data,host,port):
 if __name__ == '__main__':
 
     import argparse, time, os, sys
-    from pathlib import Path
 
     flag_file_path = '/dev/shm/.dns_started'
 
@@ -682,6 +812,7 @@ if __name__ == '__main__':
                    help="Semicolon-separated files with blocked ASN numbers and organization names")
     p.add_argument("--asn-database", default="/usr/share/GeoIP/GeoLite2-ASN.mmdb",
                    help="MaxMind ASN database")
+    p.add_argument("--tundra", action='store_true', help="Prefer IPv6 via Tundra-NAT64")
     args = p.parse_args()
 
     args.dns,_,args.dns_port = args.upstream.partition(':')
@@ -694,7 +825,8 @@ if __name__ == '__main__':
 
     resolver = ProxyResolver(args.dns,args.dns_port,args.doh_port,args.timeout,args.iprange,
                              args.client_id,args.resolver_client_id,
-                             args.asn_file,args.asn_database)
+                             args.asn_file,args.asn_database,
+                             tundra_socket='/run/tundra.sock' if args.tundra else None)
     atexit.register(resolver.close)
     signal.signal(signal.SIGHUP, resolver.request_asn_reload)
     handler = PassthroughDNSHandler if args.passthrough else DNSHandler

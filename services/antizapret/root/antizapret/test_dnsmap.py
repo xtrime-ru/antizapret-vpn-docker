@@ -2,14 +2,17 @@
 # docker run --rm -v "$PWD/services/antizapret/root/antizapret:/tests:ro" -w /tests xtrime/antizapret-vpn:6.7.0 python3 -B -m unittest -v test_dnsmap.py
 
 import queue
+import socket
+import struct
 import subprocess
 import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, mock_open, patch
 
 from dnslib import A, AAAA, CNAME, DNSRecord, HTTPS, QTYPE, RCODE, RR
 
@@ -20,7 +23,10 @@ def dns_reply(request, addresses=(), rcode=RCODE.NOERROR):
     reply = request.reply()
     reply.header.rcode = rcode
     for address in addresses:
-        reply.add_answer(RR(request.q.qname, QTYPE.A, rdata=A(address)))
+        if request.q.qtype == QTYPE.AAAA:
+            reply.add_answer(RR(request.q.qname, QTYPE.AAAA, rdata=AAAA(address)))
+        else:
+            reply.add_answer(RR(request.q.qname, QTYPE.A, rdata=A(address)))
     return reply
 
 
@@ -905,6 +911,26 @@ class ResolverContractTests(ResolverTestCase):
         self.assertEqual(reply.header.rcode, RCODE.NOERROR)
         self.assertEqual(reply.rr, [])
 
+    def test_svcb_preserves_non_address_params_and_respects_asn_filter(self):
+        request = DNSRecord.question('video.example', 'SVCB')
+        upstream = request.reply()
+        upstream.add_answer(RR(request.q.qname, QTYPE.SVCB, rdata=HTTPS.fromZone([
+            '1', '.', 'alpn=h2', 'port=8443', 'ipv6hint=2001:db8::10',
+        ])))
+        addresses = dns_reply(DNSRecord.question('video.example'), ['192.0.2.1'])
+        for match in (True, False):
+            with self.subTest(match=match):
+                resolver = self.resolver_with_replies([
+                    dns_reply(request, rcode=RCODE.REFUSED), addresses, DNSRecord.parse(upstream.pack()),
+                ], asn_match=match)
+                reply = resolver.resolve(request, Mock())
+                self.assertEqual(reply.header.rcode, RCODE.NOERROR if match else RCODE.REFUSED)
+                self.assertEqual(reply.q.qtype, QTYPE.SVCB)
+                expected = HTTPS.fromZone(['1', '.', 'alpn=h2', 'port=8443'])
+                records = DNSRecord.parse(reply.pack()).rr
+                self.assertEqual([rr.rdata.params for rr in records], [expected.params] if match else [])
+                self.assertEqual(resolver.query_doh.call_count, 3 if match else 2)
+
     def test_https_keeps_alias_target_and_alpn_and_removes_addresses(self):
         request = DNSRecord.question('video.example', 'HTTPS')
         upstream = request.reply()
@@ -1026,6 +1052,244 @@ class ResolverContractTests(ResolverTestCase):
         output.assert_called_once()
         print_traceback.assert_called_once()
         self.assertEqual(resolver.suppressed_errors, 1)
+
+
+class TundraTests(ResolverTestCase):
+    def setUp(self):
+        super().setUp()
+        self.path = str(Path(self.temp_directory.name) / 'tundra.sock')
+        self.a = DNSRecord.question('example.com', 'A')
+        self.aaaa = DNSRecord.question('example.com', 'AAAA')
+
+    def resolve_a(self, resolver, *replies, asn_match=False, carrier='1'):
+        for reply in replies:
+            if isinstance(reply, DNSRecord):
+                reply.header.id = 9999
+        self.a.header.id = 42424
+        resolver.query_doh = Mock(side_effect=replies)
+        resolver.is_blocked_asn = Mock(return_value=asn_match)
+        with patch('builtins.open', mock_open(read_data=carrier)):
+            result = DNSRecord.parse(resolver.resolve(self.a, Mock()).pack())
+
+        self.assertEqual(result.header.id, 42424)
+        self.assertEqual(result.q.qtype, QTYPE.A)
+        self.assertEqual(result.q.qname, self.a.q.qname)
+        calls = resolver.query_doh.call_args_list
+        self.assertEqual(len(calls), len(replies))
+        for index, (call, reply) in enumerate(zip(calls, replies)):
+            query, client_id = call.args
+            self.assertEqual(client_id, 'az-resolver' if index else 'az-local')
+            self.assertEqual(query.q.qname, self.a.q.qname)
+            self.assertEqual(query.q.qtype, reply.q.qtype if isinstance(reply, DNSRecord) else QTYPE.AAAA)
+        return result
+
+    def test_ipv6_preferred_after_domain_or_asn_selection(self):
+        resolver = self.make_resolver(tundra_socket=self.path)
+        for refused in (False, True):
+            for addresses in ([], ['192.0.2.1']):
+                with self.subTest(refused=refused, addresses=addresses):
+                    replies = [dns_reply(self.a, addresses), dns_reply(self.aaaa, ['2001:db8::1'])]
+                    if refused:
+                        replies.insert(0, dns_reply(self.a, rcode=RCODE.REFUSED))
+                    reply = self.resolve_a(resolver, *replies, asn_match=True)
+                    self.assertEqual(resolver.is_blocked_asn.called, refused and bool(addresses))
+                    self.assertEqual(reply.header.rcode, RCODE.NOERROR)
+                    expected = [(QTYPE.A, '14.16.0.2', 300)]
+                    if addresses:
+                        expected.append((QTYPE.A, '14.16.0.3', 300))
+                    self.assertEqual([(rr.rtype, str(rr.rdata), rr.ttl) for rr in reply.rr], expected)
+                    self.assertEqual(resolver.siit_by_vip, {'14.16.0.2': '2001:db8::1'})
+
+    def test_interleave_unique_targets_in_one_batch(self):
+        resolver = self.make_resolver(tundra_socket=self.path)
+        v6 = ['2001:db8::1', '2001:db8::2', '2001:db8::3']
+        v4 = ['192.0.2.1', '192.0.2.2']
+        for a, aaaa, expected in (
+            (v4, [v6[0]] + v6, [v6[0], v4[0], v6[1], v4[1], v6[2]]),
+            (v4[::-1], v6[1:2], [v6[1], v4[1], v4[0]]),
+        ):
+            reply = self.resolve_a(resolver, dns_reply(self.a, a), dns_reply(self.aaaa, aaaa))
+            self.assertEqual([str(rr.rdata) for rr in reply.rr], [resolver.ipmap[ip] for ip in expected])
+        self.iptables_runner.assert_called_once()
+
+    def test_unlisted_domain_preserves_refused_without_aaaa_lookup(self):
+        resolver = self.make_resolver(tundra_socket=self.path)
+        reply = self.resolve_a(resolver, dns_reply(self.a, rcode=RCODE.REFUSED),
+                               dns_reply(self.a, ['192.0.2.1']))
+        self.assertEqual(reply.header.rcode, RCODE.REFUSED)
+        self.iptables_runner.assert_not_called()
+
+    def test_ipv4_fallback_when_aaaa_missing_or_failed(self):
+        resolver = self.make_resolver(tundra_socket=self.path)
+        non_global = dns_reply(self.aaaa, ['::', '::1', '::ffff:c000:201', 'fd00::1', 'fe80::1', 'ff02::1'])
+        for answer in (non_global, dns_reply(self.aaaa), dns_reply(self.aaaa, rcode=RCODE.SERVFAIL),
+                       TimeoutError()):
+            with self.subTest(answer=answer):
+                reply = self.resolve_a(resolver, dns_reply(self.a, ['192.0.2.1']), answer)
+                self.assertEqual(str(reply.rr[0].rdata), '14.16.0.2')
+                self.assertEqual(resolver.ipmap, {'192.0.2.1': '14.16.0.2'})
+
+    def test_upstream_empty_and_error_answers(self):
+        resolver = self.make_resolver(tundra_socket=self.path)
+        for rcode in (RCODE.NOERROR, RCODE.SERVFAIL, RCODE.NXDOMAIN):
+            with self.subTest(rcode=rcode):
+                replies = [dns_reply(self.a, rcode=rcode)]
+                if rcode == RCODE.NOERROR:
+                    replies.append(dns_reply(self.aaaa))
+                reply = self.resolve_a(resolver, *replies)
+                self.assertEqual(reply.header.rcode, rcode)
+                self.assertEqual(reply.rr, [])
+        self.iptables_runner.assert_not_called()
+
+    def test_invalid_tundra_socket_fails_startup(self):
+        with self.assertRaisesRegex(RuntimeError, 'Cannot initialize Tundra socket'):
+            self.make_resolver(tundra_socket=str(self.asn_file))
+
+    def test_no_internal_aaaa_query_without_tundra(self):
+        for path, carrier in ((None, '1'), (self.path, '0')):
+            with self.subTest(path=path, carrier=carrier):
+                resolver = self.make_resolver(tundra_socket=path)
+                reply = self.resolve_a(resolver, dns_reply(self.a, ['192.0.2.1']), carrier=carrier)
+                self.assertEqual(str(reply.rr[0].rdata), '14.16.0.2')
+                reply = self.resolve_a(resolver, dns_reply(self.a), carrier=carrier)
+                self.assertEqual(reply.header.rcode, RCODE.NOERROR)
+                self.assertEqual(reply.rr, [])
+                reply = self.resolve_a(resolver, dns_reply(self.a, rcode=RCODE.REFUSED),
+                                       dns_reply(self.a), carrier=carrier)
+                self.assertEqual(reply.header.rcode, RCODE.REFUSED)
+
+    def test_missing_tun_is_unavailable(self):
+        resolver = self.make_resolver(tundra_socket=self.path)
+        with patch('builtins.open', side_effect=FileNotFoundError):
+            self.assertFalse(resolver._is_tundra_ready())
+
+    def test_aaaa_client_request_never_reaches_upstream(self):
+        resolver = self.make_resolver(tundra_socket=self.path)
+        resolver.query_doh = Mock()
+        reply = resolver.resolve(self.aaaa, Mock())
+        self.assertEqual(reply.header.rcode, RCODE.NOERROR)
+        self.assertEqual(reply.rr, [])
+        resolver.query_doh.assert_not_called()
+
+    def test_all_unique_addresses_are_returned_in_order(self):
+        resolver = self.make_resolver(tundra_socket=self.path, iprange='14.16.0.0/27')
+        for prefix in ('2001:db8::', '192.0.2.'):
+            targets = [prefix + str(i) for i in range(1, 9)]
+            records = [targets[0]] + targets
+            ipv6 = ':' in prefix
+            reply = self.resolve_a(resolver, dns_reply(self.a, [] if ipv6 else records),
+                                   dns_reply(self.aaaa, ['::1'] + records if ipv6 else []))
+            self.assertEqual([str(rr.rdata) for rr in reply.rr], [resolver.ipmap[ip] for ip in targets])
+        self.assertEqual(self.iptables_runner.call_count, 2)
+
+    def test_failed_siit_rule_falls_back_only_if_a_exists(self):
+        resolver = self.make_resolver(tundra_socket=self.path)
+        failed = Mock(returncode=1, stderr='failed')
+        self.iptables_runner.side_effect = [failed, failed, Mock(returncode=0)]
+        reply = self.resolve_a(resolver, dns_reply(self.a), dns_reply(self.aaaa, ['2001:db8::1']))
+        self.assertEqual(reply.header.rcode, RCODE.SERVFAIL)
+        reply = self.resolve_a(resolver, dns_reply(self.a, ['192.0.2.1']),
+                               dns_reply(self.aaaa, ['2001:db8::1']))
+        self.assertEqual([str(rr.rdata) for rr in reply.rr], [resolver.ipmap['192.0.2.1']])
+        self.assertEqual(resolver.siit_by_vip, {})
+
+    def test_failed_dnat_still_returns_siit(self):
+        resolver = self.make_resolver(tundra_socket=self.path)
+        failed = Mock(returncode=1, stderr='failed')
+        self.iptables_runner.side_effect = [failed, failed, Mock(returncode=0)]
+        reply = self.resolve_a(resolver, dns_reply(self.a, ['192.0.2.1']),
+                               dns_reply(self.aaaa, ['2001:db8::1']))
+        self.assertEqual([str(rr.rdata) for rr in reply.rr], [resolver.ipmap['2001:db8::1']])
+        self.assertNotIn('192.0.2.1', resolver.ipmap)
+
+    def test_shared_pool_resets_in_both_directions(self):
+        resolver = self.make_resolver(tundra_socket=self.path, iprange='14.16.0.0/30')
+        self.assertEqual(resolver.add_mapping('192.0.2.1'), '14.16.0.2')
+        oversized = dns_reply(self.aaaa, ['2001:db8::1', '2001:db8::2'])
+        reply = self.resolve_a(resolver, dns_reply(self.a, ['192.0.2.1']), oversized)
+        self.assertEqual(str(reply.rr[0].rdata), '14.16.0.2')
+        self.assertEqual(resolver.ipmap, {'192.0.2.1': '14.16.0.2'})
+        answer = dns_reply(self.aaaa, ['2001:db8::1'])
+        reply = self.resolve_a(resolver, dns_reply(self.a), answer)
+        self.assertEqual([str(rr.rdata) for rr in reply.rr], ['14.16.0.2'])
+        self.assertEqual(resolver.ipmap, {'2001:db8::1': '14.16.0.2'})
+        self.assertEqual(resolver.siit_by_vip, {'14.16.0.2': '2001:db8::1'})
+        self.assertEqual(resolver.add_mapping('192.0.2.2'), '14.16.0.2')
+        self.assertEqual(resolver.siit_by_vip, {})
+        self.assertEqual(resolver.ipmap, {'192.0.2.2': '14.16.0.2'})
+
+    def test_mixed_batch_round_trip(self):
+        resolver = self.make_resolver(tundra_socket=self.path)
+        resolver.add_mappings(['192.0.2.1', '2001:db8::1'])
+        rules = self.iptables_runner.call_args.kwargs['input']
+        dnat = '-A dnsmap -d 14.16.0.2 -j DNAT --to-destination 192.0.2.1'
+        siit = '-A dnsmap -d {} -m comment --comment "dnsmap:siit:v1:{}" -j RETURN'
+        self.assertEqual(rules.splitlines(), ['*nat', dnat, siit.format('14.16.0.3', '2001:db8::1'), 'COMMIT'])
+        resolver.close()
+
+        # iptables -S includes /32. Reserve invalid VIPs without publishing them.
+        saved = '\n'.join([
+            dnat, siit.format('14.16.0.3/32', '2001:0db8:0:0:0:0:0:1'),
+            siit.format('14.16.0.4/32', 'broken'),
+            siit.format('14.16.0.5/32', 'fd00::1'),
+        ])
+        with patch.object(subprocess, 'check_output', return_value=saved):
+            restored = self.make_resolver(tundra_socket=self.path, load_existing_mappings=True)
+        self.assertEqual(restored.ipmap, resolver.ipmap)
+        self.assertEqual(restored.siit_by_vip, resolver.siit_by_vip)
+        self.assertEqual(list(restored.unassigned_addresses), ['14.16.0.6'])
+        self.iptables_runner.assert_called_once()
+
+    def test_concurrent_domains_share_one_siit_binding(self):
+        resolver = self.make_resolver(tundra_socket=self.path)
+        barrier = threading.Barrier(2, timeout=3)
+
+        def query(request, client_id):
+            if request.q.qtype == QTYPE.A:
+                return dns_reply(request)
+            barrier.wait()
+            return dns_reply(request, ['2001:db8::1'])
+
+        resolver.query_doh = query
+        with patch.object(resolver, '_is_tundra_ready', return_value=True), ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda name: resolver.resolve(DNSRecord.question(name), Mock()),
+                                    ['first.example', 'second.example']))
+        self.assertEqual([str(reply.rr[0].rdata) for reply in replies], ['14.16.0.2'] * 2)
+        self.iptables_runner.assert_called_once()
+
+    def test_tundra_socket_translates_packets_and_quoted_icmp_headers(self):
+        resolver = self.make_resolver(tundra_socket=self.path)
+        client, encoded = '10.1.166.5', 'fd64::a01:a605'
+        vip, target = '14.16.0.2', '2001:db8::1'
+        resolver.add_mapping(target)
+
+        # Encode independently of dnsmap. The IPv4 address occupies the first four bytes.
+        def packet(flags, src, dst, ttl=0):
+            return struct.pack('!2sBBI16s16s', b'T\x01', flags, ttl, 12345,
+                               ip_address(src).packed, ip_address(dst).packed)
+
+        ttl = dnsmap.TUNDRA_CACHE_LIFETIME
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(3)
+            sock.connect(self.path)
+            with sock.makefile('rb') as stream:
+                for kind, src, dst, expected in (
+                    (1, client, vip, packet(0x81, encoded, target, ttl)),
+                    (2, vip, client, packet(0x82, target, encoded, ttl)),
+                    (3, target, encoded, packet(0x83, vip, client, ttl)),
+                    (4, encoded, target, packet(0x84, client, vip, ttl)),
+                    (3, '2001:db8::ff', encoded, packet(0x83, '14.16.0.0', client)),
+                    (1, client, '14.16.0.99', packet(0xc1, '::', '::')),
+                    (2, '14.16.0.99', client, packet(0xc2, '::', '::')),
+                    (3, target, '2001:db8::ff', packet(0xc3, '::', '::')),
+                    (4, encoded, '2001:db8::ff', packet(0xc4, '::', '::')),
+                ):
+                    with self.subTest(kind=kind, src=src, dst=dst):
+                        sock.sendall(packet(kind, src, dst))
+                        self.assertEqual(stream.read(40), expected)
+                for bad in (bytes(40), packet(0x81, client, vip), packet(1, client, vip, ttl=1)):
+                    sock.sendall(bad)
+                    self.assertEqual(stream.read(40)[2] & 0xc0, 0xc0)
 
 
 if __name__ == '__main__':
