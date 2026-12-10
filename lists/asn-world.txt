@@ -11,7 +11,7 @@ Oracle
 AS20473
 Scaleway
 OVH
-# Akamai
+Akamai
 /cdn77|datacamp/
 Fastly
 
