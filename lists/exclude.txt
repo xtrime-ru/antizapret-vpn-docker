@@ -2,4 +2,5 @@
 # v2fly syntax; absolute include URLs are supported by our list adapter.
 include:https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/steam
 include:https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/playstation
+include:https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/sony
 include:https://raw.githubusercontent.com/v2fly/domain-list-community/master/data/rockstar
