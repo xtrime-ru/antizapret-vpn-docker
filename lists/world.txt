@@ -319,6 +319,8 @@ reverb.com
 spotify.com
 theins.ru
 meduza.io
+themoviedb.org
+tmdb.org
 
 # rutracker
 t-ru.org
