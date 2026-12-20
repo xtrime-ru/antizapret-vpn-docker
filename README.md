@@ -138,7 +138,7 @@ https://t.me/antizapret_support
 2. CoreDNS tries the VPN exit nodes in order: `az-world` → `az-local` in Swarm, or only `az-local` in single-server Compose.
 3. Each exit node asks AdGuard using its ClientID. Domain exclusions take priority over ordinary includes. Without an exclusion, an include enables VPN routing; otherwise, `dnsmap` resolves through `az-resolver` and checks the returned IPv4 addresses against ASN and organization rules.
 4. For a match, `dnsmap` allocates virtual IPv4 addresses and creates iptables DNAT mappings to the real addresses. The default pools are `14.16.0.0/15` for the local exit and `14.18.0.0/15` for the world exit.
-5. CoreDNS returns virtual addresses from a matching VPN exit. If the exits decline the query or are unavailable, it asks AdGuard for direct DNS resolution. During an exit outage, CoreDNS sets the direct answer's TTL to zero so VPN routing can resume as soon as an exit recovers.
+5. CoreDNS tries the available exits in order. A routing refusal passes the query to the next upstream. A network timeout returns `SERVFAIL` until background checks mark the exit down.
 6. VPN clients route virtual addresses through the tunnel. Explicit IP/CIDR lists can also add routes for real addresses. See [Routing rules: include, exclude and ASN](#routing-rules-include-exclude-and-asn).
 
 
@@ -797,9 +797,9 @@ flowchart TB
     adguard -->|Ordinary query| core["CoreDNS"]
     core --> world["az-world (dnsmap)"]
     world -->|Domain or ASN match| world_ip["VPN address: 14.18.0.0/15"]
-    world -->|Refusal or failure| local_exit["az-local (dnsmap)"]
+    world -->|REFUSED or upstream skipped| local_exit["az-local (dnsmap)"]
     local_exit -->|Domain or ASN match| local_ip["VPN address: 14.16.0.0/15"]
-    local_exit -->|Refusal or failure| direct_dns["AdGuard direct DNS (coredns client)"]
+    local_exit -->|REFUSED or upstream skipped| direct_dns["AdGuard direct DNS (coredns client)"]
     direct_dns --> external
     adguard -.->|Primary upstream fails| fallback_dns["AdGuard fallback DNS"]
 ```
@@ -814,16 +814,16 @@ flowchart TB
     adguard -->|Ordinary query| core["CoreDNS"]
     core --> local_exit["az-local (dnsmap)"]
     local_exit -->|Domain or ASN match| local_ip["VPN address: 14.16.0.0/15"]
-    local_exit -->|Refusal or failure| direct_dns["AdGuard direct DNS (coredns client)"]
+    local_exit -->|REFUSED or upstream skipped| direct_dns["AdGuard direct DNS (coredns client)"]
     direct_dns --> external
     adguard -.->|Primary upstream fails| fallback_dns["AdGuard fallback DNS"]
 ```
 
-In Swarm, CoreDNS uses `az-world`, then `az-local`, then a direct query to AdGuard. It proceeds to the next upstream on a network error, timeout, `REFUSED`, or `SERVFAIL`. The final AdGuard request uses the `coredns` client, whose upstreams are ordinary external resolvers, so it does not loop back into CoreDNS.
+In Swarm, CoreDNS tries `az-world`, then `az-local`, then AdGuard via the `coredns` client, which uses external resolvers. A `REFUSED` reply immediately passes the query to the next upstream. CoreDNS returns an upstream `SERVFAIL` to the client. Any DNS response counts as reachable for health checks.
 
-On a network error, CoreDNS starts background upstream probes with a 1-second interval between attempts. An upstream skipped by health checks regains its priority after a successful probe. A `REFUSED` response causes failover for the current query without excluding the upstream.
+On a network error, `max_connect_attempts 1` stops the current query with `SERVFAIL`. CoreDNS starts background checks at a one-second interval. With `max_fails 3`, CoreDNS 1.15.0 skips the upstream after four consecutive failed checks and restores its priority after the first successful check. The delay depends on network timeouts.
 
-CoreDNS sets the TTL of fallback answers from AdGuard to zero if a configured exit is missing from discovery, fails to respond, or returns `SERVFAIL`. Answers from an exit keep their original TTL, as do AdGuard answers when every configured exit replied with `REFUSED`. Upstream addresses and roles take effect after discovery and Corefile reload.
+CoreDNS preserves the upstream TTL, so cached fallback answers can outlive an outage. Every 5 seconds, the configuration job refreshes the list of upstreams from Docker DNS. If all addresses disappear, the last valid Corefile stays in use.
 
 When upgrading separately, update CoreDNS first, then AdGuard and the exit nodes. On startup, the AdGuard entrypoint updates the two bundled routing rules for `az-local` and `az-world` to `REFUSED`. AdGuard refreshes subscriptions through its regular update process. Update custom routing rules separately if they still use `SERVFAIL` to skip an exit.
 
