@@ -9,6 +9,62 @@ on:
     paths: [versions.json]
   workflow_dispatch:
     inputs:
+      build_all:
+        description: Build all
+        type: boolean
+        default: false
+      adguard:
+        description: adguard
+        type: boolean
+        default: false
+      antizapret:
+        description: antizapret
+        type: boolean
+        default: false
+      cloak:
+        description: cloak
+        type: boolean
+        default: false
+      coredns:
+        description: coredns
+        type: boolean
+        default: false
+      dashboard:
+        description: dashboard
+        type: boolean
+        default: false
+      filebrowser:
+        description: filebrowser
+        type: boolean
+        default: false
+      firewall:
+        description: firewall
+        type: boolean
+        default: false
+      https:
+        description: https
+        type: boolean
+        default: false
+      ocserv:
+        description: ocserv
+        type: boolean
+        default: false
+      openvpn:
+        description: openvpn
+        type: boolean
+        default: false
+      openvpn-ui:
+        description: openvpn-ui
+        type: boolean
+        default: false
+      proxy:
+        description: proxy
+        type: boolean
+        default: false
+      wireguard:
+        description: wireguard
+        type: boolean
+        default: false
       publish:
         description: Publish the current image tags
         type: boolean
@@ -39,6 +95,7 @@ jobs:
       - uses: actions/checkout@v6
       - id: plan
         env:
+          BUILD_INPUTS: ${{ github.event_name == 'workflow_dispatch' && toJSON(inputs) || '{}' }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           PUBLISH_REQUESTED: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
         shell: bash
@@ -58,7 +115,8 @@ jobs:
             fi
           fi
 
-          plan=$(jq -c --argjson old "$previous" --arg branch "$cache_branch" --arg publish "$PUBLISH_REQUESTED" '
+          plan=$(jq -c --argjson options "$BUILD_INPUTS" --argjson old "$previous" \
+            --arg branch "$cache_branch" --arg publish "$PUBLISH_REQUESTED" '
             def repositories:
               ["ghcr.io/xtrime-ru/" + (.ghcr_repository // .repository), "xtrime/" + .repository];
             if (.images | type != "array") or any(.images[];
@@ -68,7 +126,12 @@ jobs:
             then error("Invalid versions.json") else .images end |
             if (map(.name) | unique | length) != length then error("Duplicate image name") else . end |
             ($old.images | INDEX(.name)) as $previous |
-            map(select(.version != $previous[.name].version)) as $built |
+            (if env.GITHUB_EVENT_NAME == "workflow_dispatch" then
+               map(select($options.build_all or $options[.name])) |
+               if length == 0 then error("Select at least one service or Build all") else . end
+             else
+               map(select(.version != $previous[.name].version))
+             end) as $built |
             {
               changes: ($built | map({name, version})),
               services: ($built | map(.name)),
