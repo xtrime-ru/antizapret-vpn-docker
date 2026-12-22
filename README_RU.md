@@ -1055,8 +1055,9 @@ docker run --rm -it --pull=always ghcr.io/runnin4ik/dpi-detector:latest --tests 
  - `filter_custom=1` - фильтровать списки правилами из exclude-hosts-custom.txt.
  - `filter_dist=0` - фильтровать списки правилами из exclude-hosts-dist.txt
  - `format=list` - `list`, `json` или `v2fly`. JSON определяется по Content-Type ответа; без `format=` каждая строка обрабатывается как v2fly, если начинается с `include:`, `domain:`, `full:`, `keyword:` или `regexp:` после удаления отступов. Остальные строки обрабатываются как обычный list. Источник и вложенные include читаются потоком без накопления целых списков. Явный `format=` имеет приоритет; при `raw=1` и `regex=1` автоматический разбор отключён.
- - `exclude=0` - `exclude=1` создаёт rewrite-правила `REFUSED` с `important` для `az-local|az-world|az-resolver`, перекрывая обычные include и останавливая ASN fallback. Принудительно включает `allow=0`, `suffix=1`, `raw=0` и отключает custom/dist-фильтрацию источника исключений.
- - `client=az-local` - имя клиента для добавления в правила. Определяется автоматически.
+ - `exclude=0` - по умолчанию `exclude=1` создаёт rewrite-правила `REFUSED` с `important` для `az-local|az-world|az-resolver`, перекрывая обычные include и останавливая ASN fallback. Принудительно включает `allow=0`, `suffix=1`, `raw=0` и отключает custom/dist-фильтрацию источника исключений.
+ - `client=az-local` - переопределить клиента даже при `exclude=1`. Несколько клиентов разделяйте символом `|`. По умолчанию для обычных списков клиент определяется автоматически, для исключений используется `az-local|az-world|az-resolver`.
+ - `important` - добавить модификатор AdGuard `important` при `important=1` или отключить его при `important=0`. По умолчанию для обычных списков действует `0`, для исключений — `1`. Например, `exclude=1&client=az-resolver&important=0` создаёт правило `REFUSED` только для `az-resolver` без `important`.
  - `allow=1` - отключить эту опцию, чтобы блокировать домены из списка для этого узла выхода.
  - `raw=0` - не изменять правила
  - `suffix=1` - добавить "$dnsrewrite,client=xxx" в правила

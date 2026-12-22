@@ -19,7 +19,10 @@ func TestListRoutingPriorities(t *testing.T) {
 		{"custom", "filter_custom=0&client=az-local", "@@||example.org^$dnsrewrite,client=az-local\n"},
 		{"custom world", "filter_custom=0&client=az-world", "@@||example.org^$dnsrewrite,client=az-world\n"},
 		{"exclude", "exclude=1", "||example.org^$dnsrewrite=REFUSED,client=az-local|az-world|az-resolver,important\n"},
-		{"exclude preset", "exclude=1&client=coredns&suffix=0&allow=1", "||example.org^$dnsrewrite=REFUSED,client=az-local|az-world|az-resolver,important\n"},
+		{"exclude client", "exclude=1&client=coredns&suffix=0&allow=1", "||example.org^$dnsrewrite=REFUSED,client=coredns,important\n"},
+		{"exclude without important", "exclude=1&important=0", "||example.org^$dnsrewrite=REFUSED,client=az-local|az-world|az-resolver\n"},
+		{"exclude overrides", "exclude=1&client=az-local|az-world&important=0", "||example.org^$dnsrewrite=REFUSED,client=az-local|az-world\n"},
+		{"important include", "filter_custom=0&client=az-local&important=1", "@@||example.org^$dnsrewrite,client=az-local,important\n"},
 		{"ordinary list respects custom exclusions", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

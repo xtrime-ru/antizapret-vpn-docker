@@ -1062,8 +1062,9 @@ Use plain domain lists, slash-delimited regex lists or JSON arrays of domain str
  - `filter_custom=1` - filter lists with rules from exclude-hosts-custom.txt.
  - `filter_dist=0` - filter lists with rules from exclude-hosts-dist.txt
  - `format=list` - `list`, `json`, or `v2fly`. JSON is detected from the response Content-Type; without `format=`, each line is processed as v2fly when it starts with `include:`, `domain:`, `full:`, `keyword:` or `regexp:` after trimming. Other lines use plain list parsing. This streams the source and its includes without buffering whole lists. Explicit `format=` takes priority; `raw=1` and `regex=1` disable automatic parsing.
- - `exclude=0` - `exclude=1` emits important `REFUSED` rewrites for `az-local|az-world|az-resolver`, overriding ordinary includes and disabling ASN fallback. It forces `allow=0`, `suffix=1`, `raw=0` and disables custom/dist filtering for this exclusion source.
- - `client=az-local` - name of client to add to rules. Detected automatically.
+ - `exclude=0` - by default, `exclude=1` emits important `REFUSED` rewrites for `az-local|az-world|az-resolver`, overriding ordinary includes and disabling ASN fallback. It forces `allow=0`, `suffix=1`, `raw=0` and disables custom/dist filtering for this exclusion source.
+ - `client=az-local` - override the default client. Separate multiple clients with `|`. By default, equals to current instance.
+ - `important` - add the AdGuard `important` modifier with `important=1` or omit it with `important=0`. Defaults to `0` for ordinary lists and `1` for exclusions.
  - `allow=1` - disable this option, to block domains from list for this exit node.
  - `raw=0` - dont modify rules
  - `suffix=1` - add "$dnsrewrite,client=xxx" to rules
