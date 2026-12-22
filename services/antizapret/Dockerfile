@@ -33,7 +33,7 @@ FROM ubuntu:24.04 AS runtime-base
 
 WORKDIR /root
 
-ARG WARP_VERSION=2026.8.2115.0
+ARG WARP_VERSION=2026.9.3927.0
 
 RUN <<-"EOT" bash -ex
     export APT_LISTCHANGES_FRONTEND=none DEBIAN_FRONTEND=noninteractive
