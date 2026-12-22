@@ -101,6 +101,7 @@ func openAllowedListFile(path string) (*os.File, error) {
 
 type ListRequest struct {
 	Exclude      bool   `schema:"exclude"` // override domain/ASN routing for internal clients
+	Important    bool   `schema:"important"`
 	Url          string `schema:"url"`
 	File         string `schema:"file"`
 	Format       string `schema:"format"`
@@ -156,7 +157,7 @@ func (req ListRequest) renderer() func(listRule) string {
 		if req.Client != "" {
 			options = append(options, "client="+req.Client)
 		}
-		if req.Exclude {
+		if req.Important {
 			options = append(options, "important")
 		}
 		if len(options) > 0 {
@@ -328,7 +329,6 @@ var DefaultClient string
 
 func adaptList(w http.ResponseWriter, r *http.Request) {
 	req := ListRequest{
-		Client:       DefaultClient,
 		FilterCustom: true, //
 		FilterDist:   false,
 		Allow:        true, // default (adds @@)
@@ -337,7 +337,8 @@ func adaptList(w http.ResponseWriter, r *http.Request) {
 		DnsRewrite:   "REFUSED",
 	}
 
-	if err := decoder.Decode(&req, r.URL.Query()); err != nil {
+	query := r.URL.Query()
+	if err := decoder.Decode(&req, query); err != nil {
 		http.Error(w, fmt.Sprintf("Invalid request body: %v", err), http.StatusBadRequest)
 		return
 	}
@@ -350,8 +351,16 @@ func adaptList(w http.ResponseWriter, r *http.Request) {
 
 	if req.Exclude {
 		req.Allow, req.Raw, req.Suffix = false, false, true
-		req.Client, req.DnsRewrite = "az-local|az-world|az-resolver", "REFUSED"
+		req.DnsRewrite = "REFUSED"
+		if req.Client == "" {
+			req.Client = "az-local|az-world|az-resolver"
+		}
+		if !query.Has("important") {
+			req.Important = true
+		}
 		req.FilterCustom, req.FilterDist = false, false
+	} else if req.Client == "" {
+		req.Client = DefaultClient
 	}
 
 	var reader io.Reader
