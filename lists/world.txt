@@ -43,12 +43,24 @@ x.ai
 manus.im
 
 #Antropic / Claude
+ant.dev
 anthropic.com
+anthropic.team
+antspace.dev # https://github.com/AprilNEA/reverse-engineering-claude-code-antspace
+chatbotclaude.com
 clau.de
 claude.ai
+claude.app
 claude.com
+claude.dev
+claude.new
+claude.site
+claude.design
+claudeacademy.com
 claudemcpclient.com
 claudemcpcontent.com
+claudepages.dev
+claudestudio.com
 claudeusercontent.com
 servd-anthropic-website.b-cdn.net
 
