@@ -9,6 +9,7 @@ HTTPS_PORT="${PROXY_HTTPS_PORT:-444}"
 CONFIG_FILE="/etc/caddy/Caddyfile"
 SITES_ENABLED_DIR="/config/sites-enabled"
 REACHABLE_SERVICES=""
+FORWARD_PROXY_ROUTES=""
 CERT_IDENTITY=""
 CERT_TYPE=""
 PROXY_HOST=""
@@ -101,10 +102,24 @@ EOF
             exit 1
         fi
 
-        if [ "$external_port" -eq "$HTTPS_PORT" ]; then
-            HAS_CERT_SITE=1
-        fi
-        REACHABLE_SERVICES=$(printf "%s\n%s" "$REACHABLE_SERVICES" "$service_value")
+        case "$internal_host" in
+            proxy-local.antizapret|proxy-world.antizapret)
+                # Preserve CONNECT and the target Host after TLS termination.
+                FORWARD_PROXY_ROUTES="$FORWARD_PROXY_ROUTES
+    :$external_port {
+      route {
+        tls
+        proxy $internal_host:$internal_port
+      }
+    }"
+                ;;
+            *)
+                if [ "$external_port" -eq "$HTTPS_PORT" ]; then
+                    HAS_CERT_SITE=1
+                fi
+                REACHABLE_SERVICES=$(printf "%s\n%s" "$REACHABLE_SERVICES" "$service_value")
+                ;;
+        esac
         counter=$((counter + 1))
     done
     echo "[INFO] Services read successfully."
@@ -151,7 +166,7 @@ generate_global_config() {
   default_sni $CERT_IDENTITY
   http_port 80
   https_port $HTTPS_PORT
-  layer4 {
+  layer4 {$FORWARD_PROXY_ROUTES
     :443 {
       route {
         proxy {
