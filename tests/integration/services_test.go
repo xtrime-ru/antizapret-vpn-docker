@@ -19,7 +19,7 @@ func serviceImage(service string) string {
 }
 
 func TestHTTPSCertificateMaintenanceAndLocalHealth(t *testing.T) {
-	f := newFixture(t, "https", "", "DOCKTINEL_RUNTIME_DIR=/tmp/https-watchdog", "PROXY_DOMAIN=sentinel.example", "PROXY_CERT_MODE=auto", "PROXY_ACME_CA=http://127.0.0.1:9", "PROXY_SERVICE_1=Missing:444:127.0.0.1:9")
+	f := newFixture(t, "https", "", "DOCKTINEL_RUNTIME_DIR=/tmp/https-watchdog", "PROXY_DOMAIN=sentinel.example", "PROXY_CERT_MODE=auto", "PROXY_ACME_CA=http://127.0.0.1:9/v2/DV90", "PROXY_SERVICE_1=Missing:444:127.0.0.1:9")
 	f.runtime()
 	// Parsed certificates are reused, but expiry still advances without file changes.
 	f.mustExec("sh", "-ec", `
@@ -60,13 +60,33 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=sentinel.example -ad
 	f.mustExec("mv", "/usr/bin/caddy.real", "/usr/bin/caddy")
 	f.waitState("healthy")
 	f.mustExec("cmp", "-s", "/data/ocserv/certificate.crt", "/data/caddy/certificates/test-ca/sentinel.example/sentinel.example.crt")
+	// A valid certificate left from a previous CA must not win over the configured one.
+	// Caddy derives the directory from the CA URL in lower case.
+	f.mustExec("sh", "-ec", `cd /data/caddy/certificates
+mv test-ca 0-previous-ca
+mkdir -p 127.0.0.1-9-v2-dv90/sentinel.example
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=sentinel.example -addext subjectAltName=DNS:sentinel.example -keyout 127.0.0.1-9-v2-dv90/sentinel.example/sentinel.example.key -out 127.0.0.1-9-v2-dv90/sentinel.example/sentinel.example.crt 2>/dev/null`)
+	eventually(t, func(ctx context.Context) (bool, error) {
+		_, code, err := f.exec(ctx, "cmp", "-s", "/data/ocserv/certificate.crt", "/data/caddy/certificates/127.0.0.1-9-v2-dv90/sentinel.example/sentinel.example.crt")
+		return code == 0, err
+	}, func(ok bool) bool { return ok })
 	// Losing the managed certificate must reactivate fallback without a restart.
-	f.mustExec("sh", "-ec", `printf invalid > /data/ocserv/fallback.key; rm -rf /data/caddy/certificates/test-ca`)
+	f.mustExec("sh", "-ec", `printf invalid > /data/ocserv/fallback.key; rm -rf /data/caddy/certificates/*`)
 	eventually(t, func(ctx context.Context) (bool, error) {
 		_, code, err := f.exec(ctx, "cmp", "-s", "/data/ocserv/certificate.crt", "/data/ocserv/fallback.crt")
 		return code == 0, err
 	}, func(ok bool) bool { return ok })
 	f.mustExec("docktinel", "healthcheck")
+}
+
+func TestHTTPSKeepsAddressWhenDetectionFails(t *testing.T) {
+	f := newFixture(t, "https", "", "PROXY_CERT_MODE=selfsigned", "PROXY_IP=192.0.2.1", "PROXY_SERVICE_1=Missing:444:127.0.0.1:9")
+	f.runtime()
+	f.mustExec("sh", "-ec", `PROXY_IP= IP_CHECK_URL=http://127.0.0.1:9 /init.sh
+grep -q '^192.0.2.1:444, :444 {' /etc/caddy/Caddyfile
+# An address saved for another identity type is not an IP address.
+printf 'dns\n' > /data/ocserv/identity.type
+if PROXY_IP= IP_CHECK_URL=http://127.0.0.1:9 /init.sh; then exit 1; fi`)
 }
 
 func TestProxyListenersAndRoutesRecovery(t *testing.T) {

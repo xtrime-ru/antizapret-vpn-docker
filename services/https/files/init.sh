@@ -43,13 +43,13 @@ detect_public_ipv4() {
     if [ -z "$public_ip" ]; then
         public_ip=$(curl --ipv4 --fail --silent --show-error \
             --max-time "${IP_CHECK_TIMEOUT:-10}" \
-            "${IP_CHECK_URL:-https://api.ipify.org}")
+            "${IP_CHECK_URL:-https://api.ipify.org}") || public_ip=""
     fi
     public_ip=$(printf '%s' "$public_ip" | tr -d '[:space:]')
 
     if ! validate_ipv4 "$public_ip"; then
         echo "[ERROR] Invalid public IPv4 address: $public_ip" >&2
-        exit 1
+        return 1
     fi
 
     printf '%s\n' "$public_ip"
@@ -74,7 +74,12 @@ resolve_certificate_identity() {
         CERT_IDENTITY=$(normalize_domain "$CERT_IDENTITY")
         CERT_TYPE="dns"
     else
-        CERT_IDENTITY=$(detect_public_ipv4)
+        # An unavailable IP service must not take down the panels and ocserv.
+        if ! CERT_IDENTITY=$(detect_public_ipv4); then
+            [ "$(cat "$CERT_TYPE_FILE" 2>/dev/null)" = ip ] || exit 1
+            CERT_IDENTITY=$(cat "$CERT_IDENTITY_FILE")
+            echo "[WARN] Using the address from the previous start: $CERT_IDENTITY" >&2
+        fi
         CERT_TYPE="ip"
     fi
 

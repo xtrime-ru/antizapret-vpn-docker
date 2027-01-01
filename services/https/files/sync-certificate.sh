@@ -9,7 +9,12 @@ source_cert="$FALLBACK_CRT"
 source_key="$FALLBACK_KEY"
 checksum=$FALLBACK_FINGERPRINT
 if [ "${PROXY_CERT_MODE:-auto}" = auto ]; then
-    for certificate in /data/caddy/certificates/*/"$CERT_IDENTITY"/"$CERT_IDENTITY.crt"; do
+    # Caddy names the directory after the CA URL. Look there first: a certificate
+    # from a previous CA, such as Let's Encrypt staging, can still be valid.
+    ca=$(printf '%s' "${PROXY_ACME_CA:-https://acme-v02.api.letsencrypt.org/directory}" \
+        | sed 's|^[^:]*://||; s|/*$||; s|[/:]|-|g' | tr '[:upper:]' '[:lower:]')
+    for certificate in "/data/caddy/certificates/$ca/$CERT_IDENTITY/$CERT_IDENTITY.crt" \
+        /data/caddy/certificates/*/"$CERT_IDENTITY"/"$CERT_IDENTITY.crt"; do
         key="${certificate%.crt}.key"
         if valid_certificate "$certificate" "$key"; then
             source_cert="$certificate"
