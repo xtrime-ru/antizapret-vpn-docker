@@ -489,6 +489,7 @@ services:
 - Режим Swarm:
    ```shell
    git pull --rebase
+   docker compose --env-file compose.swarm.env pull
    docker pull xtrime/antizapret-vpn:6
    docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:6 compose2swarm | docker stack deploy --prune -c - antizapret
    docker system prune -af
