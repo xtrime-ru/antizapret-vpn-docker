@@ -140,6 +140,7 @@ https://t.me/antizapret_support
 4. For a match, `dnsmap` allocates virtual IPv4 addresses and creates iptables DNAT mappings to the real addresses. The default pools are `14.16.0.0/15` for the local exit and `14.18.0.0/15` for the world exit.
 5. CoreDNS tries the available exits in order. A routing refusal passes the query to the next upstream. A network timeout returns `SERVFAIL` until background checks mark the exit down.
 6. VPN clients route virtual addresses through the tunnel. Explicit IP/CIDR lists can also add routes for real addresses. See [Routing rules: include, exclude and ASN](#routing-rules-include-exclude-and-asn).
+7. Starting with version 6.13.0, VPN traffic in Swarm exits through `az-world` by default. More specific routes through `az-local` still take precedence. In single-server Compose, both names point to the same container.
 
 
 # Installation

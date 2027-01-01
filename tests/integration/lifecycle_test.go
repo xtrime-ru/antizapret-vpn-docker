@@ -208,13 +208,14 @@ func TestVPNStartupAndHealthDoNotDependOnAdGuard(t *testing.T) {
 			// marker, so both startup gates and runtime probes are detected.
 			f := newFixture(t, service, `mkdir -p /opt/app
 printf '#!/bin/sh\ntouch /tmp/dns-probed\nexit 1\n' > /usr/local/lib/docktinel/check-dns
-printf '#!/bin/sh\nexec sleep infinity\n' > /usr/bin/routes
+printf '#!/bin/sh\necho "$*" > /tmp/routes-args\nexec sleep infinity\n' > /usr/bin/routes
 printf '#!/bin/sh\nexit 0\n' > /healthcheck.sh
 cp /healthcheck.sh /opt/app/healthcheck.sh
 chmod +x /usr/local/lib/docktinel/check-dns /usr/bin/routes /healthcheck.sh /opt/app/healthcheck.sh
 exec /usr/local/lib/docktinel/entrypoint sh -c 'touch /dev/shm/.wireguard_started /dev/shm/.inited /dev/shm/.ocserv_started; exec sleep infinity'
 `)
 			f.runtime()
+			f.mustExec("grep", "-Fx", "--", "--vpn --default-route az-world", "/tmp/routes-args")
 			f.mustExec("test", "!", "-e", "/tmp/dns-probed")
 			if status := f.mustExec("docktinel", "status", "--json"); strings.Contains(status, `"adguard-dns"`) {
 				t.Fatal("VPN still registers an AdGuard dependency")
