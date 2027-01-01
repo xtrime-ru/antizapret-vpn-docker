@@ -8,7 +8,7 @@ FROM xtrime/antizapret-vpn:6.12.7 AS antizapret
 
 FROM ubuntu:24.04 AS builder
 
-ARG OCSERV_VERSION="1.6.0"
+ARG OCSERV_VERSION="1.6.1"
 
 LABEL maintainer="Ivan Cherniy <kar-kar@r4ven.me>"
 

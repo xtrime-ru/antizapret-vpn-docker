@@ -93,7 +93,7 @@ WORKDIR /root
 COPY --from=builder-api /app/app /opt/api/app
 COPY --from=builder-compose2swarm /app/compose2swarm /usr/bin/compose2swarm
 COPY --from=builder-routes /app/routes /usr/bin/routes
-COPY --from=vernette/ss-zapret2:v1.0.7 /opt/zapret2/ /opt/zapret2/
+COPY --from=vernette/ss-zapret2:v1.0.8 /opt/zapret2/ /opt/zapret2/
 COPY --from=runtime-files /runtime/ /
 COPY zapret/googlevideo.lua /opt/zapret2/
 COPY zapret/googlevideo-nft.sh /opt/zapret2/init.d/sysv/custom.d/
