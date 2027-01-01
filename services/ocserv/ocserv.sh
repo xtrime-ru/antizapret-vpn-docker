@@ -115,6 +115,16 @@ if ! iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --cl
     iptables -t mangle -I FORWARD 1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
 fi
 
+# Containers without the route updater, such as the dashboard, can only answer
+# addresses from the Docker network. Keep client addresses in DNS queries.
+DOCKER_SUBNET=$(ip -4 route show dev eth0 scope link 2>/dev/null | awk 'NR == 1 {print $1}') || true
+if [[ -n "$DOCKER_SUBNET" ]]; then
+    for protocol in tcp udp; do
+        iptables -t nat -A POSTROUTING -s "$OC_IPV4_CIDR" -d "$DOCKER_SUBNET" -p "$protocol" --dport 53 -j RETURN
+    done
+    iptables -t nat -A POSTROUTING -s "$OC_IPV4_CIDR" -d "$DOCKER_SUBNET" -j MASQUERADE
+fi
+
 mkdir -p /dev/net
 if [ ! -c /dev/net/tun ]; then
     mknod /dev/net/tun c 10 200
