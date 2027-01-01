@@ -84,7 +84,7 @@ if [ "$NEW_MD5" != "$OLD_MD5" ]; then
 
     # AdGuard permits only one filter update at a time.
     for whitelist in false true; do
-        response=$(curl --connect-timeout 2 --max-time 60 -sS --write-out '\n%{http_code}' \
+        response=$(curl --connect-timeout 2 --max-time 150 -sS --write-out '\n%{http_code}' \
             "http://127.0.0.1:$ADGUARDHOME_PORT/control/filtering/refresh" \
             -X POST -H 'Content-Type: application/json' \
             --user "$LOGIN" \
