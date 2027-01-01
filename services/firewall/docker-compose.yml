@@ -6,7 +6,7 @@ services:
   firewall:
     entrypoint: ["/root/entrypoint.sh"]
     restart: unless-stopped
-    image: xtrime/antizapret-vpn-firewall:6.12.4
+    image: xtrime/antizapret-vpn-firewall:6.13.0
     init: true
     stop_grace_period: 30s
     healthcheck:
