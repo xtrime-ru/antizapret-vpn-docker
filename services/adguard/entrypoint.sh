@@ -113,6 +113,9 @@ COREDNS_HOST="$COREDNS_HOST" \
 yq -i '
     (.dns.upstream_dns[] | select(. == "coredns")) = "coredns.antizapret" |
     .dns.upstream_timeout = "5s" |
+    .dns.aaaa_disabled = false |
+    "||*^$dnstype=AAAA,dnsrewrite=NOERROR;;,client=~az-resolver,important" as $aaaa |
+    (.user_rules | select(any_c(@base64 == ($aaaa | @base64)) | not)) += [$aaaa] |
     .dns.fallback_dns = (.dns.fallback_dns // []) |
     (.dns.fallback_dns | select(length == 0)) = ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"] |
     .dns.fallback_dns = ((.dns.fallback_dns + ["[/*.antizapret/]127.0.0.11"]) | unique) |

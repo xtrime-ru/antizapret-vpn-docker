@@ -35,7 +35,7 @@ resolve_dependency() {
     local address
     ((remaining > 0)) || return 0
     ((remaining <= 2)) || remaining=2
-    address=$(timeout "$remaining" getent hosts "$1.antizapret" | awk 'NR == 1 {print $1}')
+    address=$(timeout "$remaining" getent ahostsv4 "$1.antizapret" | awk 'NR == 1 {print $1}')
     if [[ "$address" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
         printf '%s\n' "$address"
     fi

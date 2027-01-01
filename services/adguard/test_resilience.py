@@ -158,14 +158,19 @@ class ConfigMigrationTests(unittest.TestCase):
         custom = [
             '||*^$dnsrewrite=SERVFAIL,client=az-local,important',
             '||example.test^$dnsrewrite=SERVFAIL,client=az-world',
+            '||example.test^$dnstype=AAAA,dnsrewrite=NOERROR;;,client=~az-resolver,important',
         ]
         url = 'http://az-local.antizapret/list/?client=az-local&dnsrewrite=SERVFAIL'
         config = self.config()
+        config["dns"]["aaaa_disabled"] = True
         config["user_rules"] = defaults + custom
         config["filters"] = [{"url": url}]
 
         migrated = self.migrate(config)
-        self.assertEqual(migrated["user_rules"], [rule.replace("SERVFAIL", "REFUSED") for rule in defaults] + custom)
+        self.assertFalse(migrated["dns"]["aaaa_disabled"])
+        self.assertEqual(migrated["user_rules"], [rule.replace("SERVFAIL", "REFUSED") for rule in defaults] + custom + [
+            '||*^$dnstype=AAAA,dnsrewrite=NOERROR;;,client=~az-resolver,important',
+        ])
         self.assertEqual(migrated["filters"], config["filters"])
         self.assertEqual(self.migrate(migrated), migrated)
 

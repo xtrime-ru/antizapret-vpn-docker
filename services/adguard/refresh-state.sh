@@ -24,7 +24,7 @@ adguard_api() {
 function resolve () {
     # $1 domain/ip address, $2 fallback ip address
     local output address
-    output=$(timeout 2 getent hosts "$1.antizapret") || true
+    output=$(timeout 2 getent ahostsv4 "$1.antizapret") || true
     read -r address _ <<< "$output" || true
     if [[ "$address" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
         printf '%s\n' "$address"

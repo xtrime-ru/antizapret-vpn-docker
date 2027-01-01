@@ -95,7 +95,7 @@ exec /usr/local/lib/docktinel/entrypoint sh -ec '
 	eventually(t, f.status, func(s sentinelStatus) bool {
 		return s.Phase == "after-start" && s.State == "starting"
 	})
-	f.mustExec("sh", "-ec", "! timeout 2 getent hosts adguard.antizapret")
+	f.mustExec("sh", "-ec", "! timeout 2 getent ahostsv4 adguard.antizapret")
 	f.mustExec("touch", "/tmp/start-dns")
 	f.runtime()
 
