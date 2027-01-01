@@ -989,12 +989,16 @@ Add IPv4 addresses or CIDR prefixes, one per line, to the corresponding include 
 198.51.100.0/24
 ```
 
+An address without a prefix becomes `/32`. Entries that are not IPv4 networks are skipped with a message in the container log.
+
 The custom include file is combined with the distribution list from `IPS_URL` (local) or `IPS_WORLD_URL` (world). The corresponding exclude file filters that combined list using extended regular expressions. To remove the two example entries, add:
 
 ```text
 ^192\.0\.2\.10$
 ^198\.51\.100\.0/24$
 ```
+
+Patterns match entries as they are written in the lists, before `/32` is added. Blank lines and `#` comments are ignored; invalid patterns are skipped with a message in the container log.
 
 This is text filtering, not subnet subtraction: excluding `198.51.100.10` does not remove it from an included `198.51.100.0/24`. Unlike domain and ASN rules, IP lists create routes for real addresses without DNS address rewriting. Removing an IP entry does not disable VPN routing triggered by a domain or ASN rule, and `exclude-hosts-custom.txt` does not remove IP routes.
 

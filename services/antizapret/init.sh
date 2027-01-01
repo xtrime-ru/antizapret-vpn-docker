@@ -45,6 +45,8 @@ for file in ips ips-world asn asn-world; do
 done
 
 function generated_lists_available () {
+    # Published only after a complete generation, where some lists may be empty.
+    [ ! -s /root/antizapret/result/.ips-md5 ] || return 0
     [ -z "${IPS_URL:-}" ] || [ -s /root/antizapret/result/ips.txt ] || return 1
     [ -z "${IPS_WORLD_URL:-}" ] || [ -s /root/antizapret/result/ips-world.txt ] || return 1
     [ -z "${ASN_URL:-}" ] || [ -s /root/antizapret/result/asn.txt ] || return 1
