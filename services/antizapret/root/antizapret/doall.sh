@@ -22,9 +22,16 @@ function cached_downloads_available () {
     [ -z "${ASN_WORLD_URL:-}" ] || [ -f config/include-asn-world-dist.txt ] || return 1
 }
 
+# A running API must reload its exclude patterns before AdGuard sees the new
+# checksum, otherwise AdGuard keeps lists filtered with the previous patterns.
+function publish_config () {
+    curl --noproxy '*' --connect-timeout 2 --max-time 10 -fs http://127.0.0.1/update/ ||
+        /opt/api/app --publish-config-md5
+}
+
 if [ -n "$DOALL_DISABLED" ]; then
     echo "DoAll disabled. Reloading dnsmap only..."
-    /opt/api/app --publish-config-md5
+    publish_config
     reload_dnsmap
     exit 0
 fi
@@ -41,7 +48,7 @@ if [ "$download_failed" = true ] && ! cached_downloads_available; then
 fi
 echo "run parse.sh" && ./parse.sh || exit 2
 
-/opt/api/app --publish-config-md5
+publish_config
 
 # dnsmap applies the new ASN list on the next lookup without a restart.
 reload_dnsmap

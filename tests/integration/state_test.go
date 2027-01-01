@@ -139,6 +139,38 @@ rm /root/antizapret/config/custom/new.txt
 `)
 }
 
+func TestAntizapretRefreshStateSettlesWithRealAPI(t *testing.T) {
+	// The mocked API in the test above hides changes that /update/ makes itself.
+	f := newFixture(t, "antizapret", `mkdir -p /root/antizapret/result /root/antizapret/config/custom
+printf 'DOALL_DISABLED=1\n' > /etc/default/antizapret
+printf 'example.org\nexample.net\n' > /root/antizapret/config/custom/include-hosts-custom.txt
+# Files saved on Windows must not look changed after the API has read them.
+printf '^example\\.org$\r\n\r\n' > /root/antizapret/config/custom/exclude-hosts-custom.txt
+CLIENT=az-local exec /opt/api/app`)
+	eventually(t, func(ctx context.Context) (int, error) {
+		_, code, err := f.exec(ctx, "curl", "-fsS", "http://127.0.0.1/config-md5/")
+		return code, err
+	}, func(code int) bool { return code == 0 })
+	f.mustExec("bash", "-euo", "pipefail", "-c", `
+list() { curl -fsS 'http://127.0.0.1/list/?file=/root/antizapret/config/custom/include-hosts-custom.txt'; }
+/refresh-state.sh
+list | grep -Fx '@@||example.net^$dnsrewrite,client=az-local'
+if list | grep -F example.org; then exit 1; fi
+before=$(curl -fsS http://127.0.0.1/config-md5/)
+# The API must not publish the checksum of patterns that it does not use yet.
+printf '(\n' > /root/antizapret/config/custom/exclude-hosts-custom.txt
+if curl -fsS http://127.0.0.1/update/; then exit 1; fi
+[[ "$(curl -fsS http://127.0.0.1/config-md5/)" == "$before" ]]
+# Remove the exclusion and do what the File Browser hook does.
+: > /root/antizapret/config/custom/exclude-hosts-custom.txt
+curl -fsS -X POST http://127.0.0.1/doall/ > /dev/null
+[[ "$(curl -fsS http://127.0.0.1/config-md5/)" != "$before" ]]
+list | grep -Fx '@@||example.org^$dnsrewrite,client=az-local'
+/refresh-state.sh
+[[ ! -e /dev/shm/.config_prepared_md5 ]]
+`)
+}
+
 func TestAdGuardBatchedClientsAndCacheClearRetry(t *testing.T) {
 	f := newFixture(t, "adguard", "exec sleep infinity", "AZ_WORLD_ENABLED=1")
 	f.mustExec("bash", "-euo", "pipefail", "-c", `

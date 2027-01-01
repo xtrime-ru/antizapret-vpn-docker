@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -190,7 +191,7 @@ type RegexFilter struct {
 	stdin       io.WriteCloser
 	reader      *bufio.Reader
 	lock        sync.Mutex
-	patternFile string
+	patternText []byte
 	empty       bool
 	input       []byte
 	excluded    map[string]bool
@@ -205,8 +206,17 @@ const delim = "\x1e" // Reserved record separator; cannot be a list item.
 func (rf *RegexFilter) start() error {
 	// Positive matches report exclusions; the extra pattern always returns
 	// the batch terminator, regardless of the user patterns.
-	rf.cmd = exec.Command("grep", "--line-buffered", "-a", "-E", "-f", rf.patternFile, "-e", "^"+delim+"$")
-	var err error
+	rf.cmd = exec.Command("grep", "--line-buffered", "-a", "-E", "-f", "/dev/fd/3", "-e", "^"+delim+"$")
+	patterns, writer, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer patterns.Close()
+	rf.cmd.ExtraFiles = []*os.File{patterns} // Descriptor 3 in grep.
+	go func() {
+		_, _ = writer.Write(rf.patternText)
+		_ = writer.Close()
+	}()
 	if rf.stdin, err = rf.cmd.StdinPipe(); err != nil {
 		return err
 	}
@@ -298,21 +308,35 @@ func (rf *RegexFilter) Close() error {
 	return nil
 }
 
-func NewRegexFilter(file string) (*RegexFilter, error) {
-	if out, err := exec.Command("sed", "-i", `s/\s*$//; /^$/d`, file).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("failed to normalize exclude filter: %w: %s", err, out)
+// readPatterns drops trailing whitespace and empty lines: grep treats them as a
+// part of the pattern and as a match for everything. The file stays untouched,
+// because refresh-state.sh takes any change of its metadata for a new edit.
+func readPatterns(file string) (patterns []byte, err error) {
+	data, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
-	info, err := os.Stat(file)
+	for line := range bytes.Lines(data) {
+		if line = bytes.TrimRight(line, " \t\r\n\v\f"); len(line) > 0 {
+			patterns = append(append(patterns, line...), '\n')
+		}
+	}
+	return patterns, nil
+}
+
+func NewRegexFilter(file string) (*RegexFilter, error) {
+	patterns, err := readPatterns(file)
 	if err != nil {
 		return nil, err
 	}
-	rf := &RegexFilter{patternFile: file, empty: info.Size() == 0}
+	rf := &RegexFilter{patternText: patterns, empty: len(patterns) == 0}
 	if rf.empty {
 		return rf, nil
 	}
 	rf.excluded = make(map[string]bool)
 	// Validate on reload so an invalid pattern keeps the old filter active.
-	cmd := exec.Command("grep", "-a", "-E", "-f", file, "/dev/null")
+	cmd := exec.Command("grep", "-a", "-E", "-f", "-", "/dev/null")
+	cmd.Stdin = bytes.NewReader(patterns)
 	output, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
 	if err != nil && !(errors.As(err, &exitErr) && exitErr.ExitCode() == 1) {
