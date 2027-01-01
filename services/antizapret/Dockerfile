@@ -72,7 +72,7 @@ RUN mkdir -p /usr/share/GeoIP && \
 
 FROM runtime-base AS test-dnsmap
 WORKDIR /root/antizapret
-COPY ./root/antizapret/dnsmap.py ./root/antizapret/test_*.py ./
+COPY ./root/antizapret/dnsmap.py ./root/antizapret/download.sh ./root/antizapret/test_*.py ./
 COPY ./root/antizapret/scripts/ ./scripts/
 RUN python3 -B -m unittest discover -v
 

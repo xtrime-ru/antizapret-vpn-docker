@@ -13,11 +13,13 @@ function reload_dnsmap () {
     pkill -HUP -f '[d]nsmap' 2>/dev/null || true
 }
 
+# A cached file exists only after a successful download and may be empty,
+# like the bundled asn.txt.
 function cached_downloads_available () {
-    [ -z "${IPS_URL:-}" ] || [ -s config/include-ips-dist.txt ] || return 1
-    [ -z "${IPS_WORLD_URL:-}" ] || [ -s config/include-ips-world-dist.txt ] || return 1
-    [ -z "${ASN_URL:-}" ] || [ -s config/include-asn-dist.txt ] || return 1
-    [ -z "${ASN_WORLD_URL:-}" ] || [ -s config/include-asn-world-dist.txt ] || return 1
+    [ -z "${IPS_URL:-}" ] || [ -f config/include-ips-dist.txt ] || return 1
+    [ -z "${IPS_WORLD_URL:-}" ] || [ -f config/include-ips-world-dist.txt ] || return 1
+    [ -z "${ASN_URL:-}" ] || [ -f config/include-asn-dist.txt ] || return 1
+    [ -z "${ASN_WORLD_URL:-}" ] || [ -f config/include-asn-world-dist.txt ] || return 1
 }
 
 if [ -n "$DOALL_DISABLED" ]; then

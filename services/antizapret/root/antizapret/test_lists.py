@@ -1,5 +1,7 @@
 # Run from this directory: python3 -B -m unittest -v test_lists.py
 
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -64,6 +66,51 @@ class BuildListTests(unittest.TestCase):
         result = self.build('asn-world', custom='as13335\nTelegram Messenger, Inc. # name\n', dist='AS13335\nAS15169\nOVH\n',
                             exclude='\nas15169\n')
         self.assertList(result, ['AS13335', 'OVH', 'Telegram Messenger, Inc.'])
+
+
+class DownloadTests(unittest.TestCase):
+    URLS = {'IPS_URL': 'ips', 'IPS_WORLD_URL': 'ips-world', 'ASN_URL': 'asn', 'ASN_WORLD_URL': 'asn-world'}
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / 'config').mkdir()
+        (self.root / 'bin').mkdir()
+        shutil.copy(ROOT / 'download.sh', self.root)
+        curl = self.root / 'bin/curl'
+        curl.write_text('#!/bin/bash\n'
+                        '[ -f "${!#}" ] && cat "${!#}"\n')
+        curl.chmod(0o755)
+
+    def download(self, **lists):
+        for name, text in lists.items():
+            path = self.root / self.URLS[name]
+            path.unlink(missing_ok=True) if text is None else path.write_text(text)
+        environment = {**os.environ, 'PATH': f'{self.root}/bin:{os.environ["PATH"]}',
+                       **{name: str(self.root / source) for name, source in self.URLS.items()}}
+        return subprocess.run(['bash', str(self.root / 'download.sh')], env=environment,
+                              capture_output=True, text=True, timeout=10).returncode
+
+    def cached(self, name):
+        path = self.root / f'config/include-{name}-dist.txt'
+        return path.read_text() if path.exists() else None
+
+    def test_failures_keep_cached_lists_and_do_not_stop_the_others(self):
+        # The bundled asn.txt is a single newline: a valid, blank list.
+        self.assertEqual(self.download(IPS_URL='17.0.0.0/8\n', IPS_WORLD_URL='91.108.4.0/22\n',
+                                       ASN_URL='\n', ASN_WORLD_URL='OVH\n'), 0)
+        self.assertEqual(self.cached('asn'), '')
+
+        self.assertNotEqual(self.download(IPS_URL=None, ASN_WORLD_URL='Akamai\n'), 0)
+        self.assertEqual(self.cached('ips'), '17.0.0.0/8\n')
+        self.assertEqual(self.cached('asn-world'), 'Akamai\n')
+        self.assertEqual(list(self.root.glob('config/*.tmp')), [])
+
+    def test_failed_first_download_leaves_no_cached_file(self):
+        self.assertNotEqual(self.download(IPS_URL=None, IPS_WORLD_URL='91.108.4.0/22\n',
+                                          ASN_URL='\n', ASN_WORLD_URL='OVH\n'), 0)
+        self.assertIsNone(self.cached('ips'))
 
 
 if __name__ == '__main__':
