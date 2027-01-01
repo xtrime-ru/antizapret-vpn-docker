@@ -4,7 +4,7 @@ services:
     command: ["/init.sh"]
     init: true
     restart: unless-stopped
-    image: xtrime/antizapret-vpn-cloak:6.12.2
+    image: xtrime/antizapret-vpn-cloak:6.13.0
     build: 
       context: .
       x-bake:

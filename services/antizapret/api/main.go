@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
@@ -190,8 +192,7 @@ type RegexFilter struct {
 	stdin       io.WriteCloser
 	reader      *bufio.Reader
 	lock        sync.Mutex
-	patternFile string
-	empty       bool
+	patternData []byte
 	input       []byte
 	excluded    map[string]bool
 }
@@ -205,11 +206,16 @@ const delim = "\x1e" // Reserved record separator; cannot be a list item.
 func (rf *RegexFilter) start() error {
 	// Positive matches report exclusions; the extra pattern always returns
 	// the batch terminator, regardless of the user patterns.
-	rf.cmd = exec.Command("grep", "--line-buffered", "-a", "-E", "-f", rf.patternFile, "-e", "^"+delim+"$")
-	var err error
-	if rf.stdin, err = rf.cmd.StdinPipe(); err != nil {
+	// grep reads patterns from stdin and successive batches from descriptor 3.
+	input, writer, err := os.Pipe()
+	if err != nil {
 		return err
 	}
+	defer input.Close()
+	rf.stdin = writer
+	rf.cmd = exec.Command("grep", "--line-buffered", "-a", "-E", "-f", "-", "-e", "^"+delim+"$", "/dev/fd/3")
+	rf.cmd.Stdin = bytes.NewReader(rf.patternData)
+	rf.cmd.ExtraFiles = []*os.File{input}
 	stdout, err := rf.cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -232,7 +238,7 @@ func (rf *RegexFilter) Filter(rules []listRule) (result []listRule, err error) {
 			return nil, errors.New("list item contains a reserved separator")
 		}
 	}
-	if rf.empty || len(rules) == 0 {
+	if len(rf.patternData) == 0 || len(rules) == 0 {
 		return rules, nil
 	}
 	rf.input = rf.input[:0]
@@ -298,21 +304,32 @@ func (rf *RegexFilter) Close() error {
 	return nil
 }
 
+const customExclusions = "exclude-hosts-custom.txt"
+
 func NewRegexFilter(file string) (*RegexFilter, error) {
-	if out, err := exec.Command("sed", "-i", `s/\s*$//; /^$/d`, file).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("failed to normalize exclude filter: %w: %s", err, out)
+	// Editing the source would make refresh-state detect another user change.
+	source, err := os.Open(file)
+	if errors.Is(err, os.ErrNotExist) && filepath.Base(file) == customExclusions {
+		return &RegexFilter{}, nil
 	}
-	info, err := os.Stat(file)
 	if err != nil {
 		return nil, err
 	}
-	rf := &RegexFilter{patternFile: file, empty: info.Size() == 0}
-	if rf.empty {
-		return rf, nil
+	defer source.Close()
+	sed := exec.Command("sed", `s/\s*$//; /^$/d`)
+	sed.Stdin = source
+	patterns, err := sed.Output()
+	if err != nil {
+		return nil, fmt.Errorf("failed to normalize exclude filter %s: %w", file, err)
 	}
+	if len(patterns) == 0 {
+		return &RegexFilter{}, nil
+	}
+	rf := &RegexFilter{patternData: patterns}
 	rf.excluded = make(map[string]bool)
 	// Validate on reload so an invalid pattern keeps the old filter active.
-	cmd := exec.Command("grep", "-a", "-E", "-f", file, "/dev/null")
+	cmd := exec.Command("grep", "-a", "-E", "-f", "-", "/dev/null")
+	cmd.Stdin = bytes.NewReader(patterns)
 	output, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
 	if err != nil && !(errors.As(err, &exitErr) && exitErr.ExitCode() == 1) {
@@ -402,7 +419,8 @@ func adaptList(w http.ResponseWriter, r *http.Request) {
 			reader = resp.Body
 		}
 
-		if resp.Header.Get("Content-Type") == "application/json" && req.Format == "" {
+		mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if mediaType == "application/json" && req.Format == "" {
 			req.Format = "json"
 		}
 
@@ -448,7 +466,7 @@ func adaptList(w http.ResponseWriter, r *http.Request) {
 	render := req.renderer()
 	writer := bufio.NewWriterSize(w, 32*1024)
 	var buffer []listRule
-	processBuffer := func() {
+	filterBuffer := func() {
 		excludeMatchersLock.RLock()
 		defer excludeMatchersLock.RUnlock()
 		var err error
@@ -464,6 +482,10 @@ func adaptList(w http.ResponseWriter, r *http.Request) {
 				abort(err)
 			}
 		}
+	}
+	processBuffer := func() {
+		// A stalled response must not block /update/ and other list requests.
+		filterBuffer()
 		for _, rule := range buffer {
 			started = true
 			if _, err := writer.WriteString(render(rule)); err != nil {
@@ -515,7 +537,7 @@ func updateRegexFilter() error {
 	}
 
 	newCustom, err := NewRegexFilter(
-		"/root/antizapret/config/custom/exclude-hosts-custom.txt",
+		"/root/antizapret/config/custom/" + customExclusions,
 	)
 	if err != nil {
 		_ = newDist.Close()
@@ -607,19 +629,12 @@ func loggingMiddleware(next http.Handler) http.Handler {
 }
 
 func main() {
-	if len(os.Args) == 2 && os.Args[1] == "--publish-config-md5" {
-		if err := publishConfigMD5(); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
 	DefaultClient = os.Getenv("CLIENT")
 	runtime.GOMAXPROCS(runtime.NumCPU())
 
 	err := updateRegexFilter()
 	if err != nil {
 		log.Fatalf("Failed to initialize regex filters: %v", err)
-		panic(err)
 	}
 	if err := publishConfigMD5(); err != nil {
 		log.Fatalf("Failed to publish configuration checksum: %v", err)
@@ -650,7 +665,9 @@ func main() {
 	defer stop()
 	go func() {
 		fmt.Println("Starting server on http://localhost" + server.Addr)
-		log.Fatal(server.ListenAndServe())
+		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
 	}()
 
 	// Block main execution until a termination signal is caught

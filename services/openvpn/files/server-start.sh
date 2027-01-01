@@ -90,6 +90,9 @@ mkdir -p $OPENVPN_DIR/staticclients
 
 echo 'Start openvpn process...'
 mkdir -p $OPENVPN_DIR/log
+# Both containers start as root. OpenVPN replaces a stale socket on bind.
+install -d -m 0700 "$OPENVPN_DIR/run"
+sed -i 's|^[[:space:]]*management[[:space:]].*|management /etc/openvpn/run/management.sock unix|' "$OPENVPN_DIR/server.conf"
 touch "$INIT_FILE"
 /opt/app/update-crl.sh
 rm -f /dev/shm/.crl_renewed

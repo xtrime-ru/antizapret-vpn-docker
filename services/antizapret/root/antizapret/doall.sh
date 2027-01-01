@@ -9,21 +9,26 @@ if [ -s /etc/default/antizapret ]; then
     set +a
 fi
 
-function reload_dnsmap () {
+function reload_services () {
+    # refresh-state checks the input snapshot before calling /update/ itself.
+    if [[ $1 != --defer-update ]]; then
+        curl --noproxy '*' --connect-timeout 2 --max-time 10 -fsS http://127.0.0.1/update/ >/dev/null || exit 1
+    fi
     pkill -HUP -f '[d]nsmap' 2>/dev/null || true
 }
 
+# A cached file exists only after a successful download and may be empty,
+# like the bundled asn.txt.
 function cached_downloads_available () {
-    [ -z "${IPS_URL:-}" ] || [ -s config/include-ips-dist.txt ] || return 1
-    [ -z "${IPS_WORLD_URL:-}" ] || [ -s config/include-ips-world-dist.txt ] || return 1
-    [ -z "${ASN_URL:-}" ] || [ -s config/include-asn-dist.txt ] || return 1
-    [ -z "${ASN_WORLD_URL:-}" ] || [ -s config/include-asn-world-dist.txt ] || return 1
+    [ -z "${IPS_URL:-}" ] || [ -f config/include-ips-dist.txt ] || return 1
+    [ -z "${IPS_WORLD_URL:-}" ] || [ -f config/include-ips-world-dist.txt ] || return 1
+    [ -z "${ASN_URL:-}" ] || [ -f config/include-asn-dist.txt ] || return 1
+    [ -z "${ASN_WORLD_URL:-}" ] || [ -f config/include-asn-world-dist.txt ] || return 1
 }
 
 if [ -n "$DOALL_DISABLED" ]; then
-    echo "DoAll disabled. Reloading dnsmap only..."
-    /opt/api/app --publish-config-md5
-    reload_dnsmap
+    echo "List generation disabled. Reloading services..."
+    reload_services "$1"
     exit 0
 fi
 
@@ -39,10 +44,7 @@ if [ "$download_failed" = true ] && ! cached_downloads_available; then
 fi
 echo "run parse.sh" && ./parse.sh || exit 2
 
-/opt/api/app --publish-config-md5
-
-# dnsmap applies the new ASN list on the next lookup without a restart.
-reload_dnsmap
+reload_services "$1"
 
 echo "Rules updated"
 if [ "$download_failed" = true ]; then

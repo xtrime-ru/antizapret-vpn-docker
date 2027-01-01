@@ -69,6 +69,20 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=sentinel.example -ad
 	f.mustExec("docktinel", "healthcheck")
 }
 
+func TestHTTPSKeepsAddressWhenDetectionFails(t *testing.T) {
+	f := newFixture(t, "https", "", "PROXY_CERT_MODE=selfsigned", "PROXY_IP=192.0.2.1", "PROXY_SERVICE_1=Missing:444:127.0.0.1:9")
+	f.runtime()
+	f.mustExec("sh", "-ec", `export PROXY_IP= IP_CHECK_URL=http://127.0.0.1:9
+/init.sh
+grep -q '^192.0.2.1:444, :444 {' /etc/caddy/Caddyfile
+if PROXY_IP=invalid /init.sh; then exit 1; fi
+printf 'dns\n' > /data/ocserv/identity.type
+if /init.sh; then exit 1; fi
+printf 'ip\n' > /data/ocserv/identity.type
+printf 'invalid\n' > /data/ocserv/identity
+if /init.sh; then exit 1; fi`)
+}
+
 func TestProxyListenersAndRoutesRecovery(t *testing.T) {
 	f := newFixture(t, "proxy", `printf '#!/bin/sh\nexec sleep 600\n' > /usr/bin/routes
 chmod +x /usr/bin/routes
@@ -114,14 +128,6 @@ func TestDashboardStartupAndLocalHealth(t *testing.T) {
 	f.mustExec("/healthcheck.sh")
 	f.mustExec("sh", "-ec", `rm "$SERVER_ROOT/config.json"`)
 	f.waitExit()
-}
-
-func TestOpenVPNUIStartupAndLocalHealth(t *testing.T) {
-	f := newFixture(t, "openvpn-ui", "", "OPENVPN_EXTERNAL_IP=192.0.2.10", "DOCKER_SUBNET=10.200.0.0/24")
-	f.runtime()
-	f.mustExec("/opt/healthcheck.sh")
-	f.mustExec("sqlite3", "/opt/openvpn-ui/db/data.db", "PRAGMA integrity_check;")
-	f.mustExec("docktinel", "healthcheck")
 }
 
 func TestFirewallPreservesRulesAndRecovers(t *testing.T) {

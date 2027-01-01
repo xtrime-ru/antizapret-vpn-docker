@@ -248,13 +248,17 @@ class DoHClientTests(ResolverTestCase):
 class AsnListTests(ResolverTestCase):
     def test_list_parser_accepts_numbers_names_and_comments(self):
         self.asn_file.write_text(
-            'AS13335 # Cloudflare\n13238\nTelegram Messenger, Inc.\n/\\bg-?core\\b/\n\n', encoding='utf-8'
+            'AS13335 # Cloudflare\n13238\nTelegram Messenger, Inc.\n1337 Services GmbH\n/\\bg-?core\\b/\n\n',
+            encoding='utf-8'
         )
 
         rules = dnsmap.ProxyResolver.load_asn_list(self.asn_file)
 
         self.assertEqual(rules.asn_rules, {13335: 'AS13335', 13238: '13238'})
-        self.assertEqual(rules.substring_rules, [('Telegram Messenger, Inc.', 'telegram messenger, inc.')])
+        self.assertEqual(rules.substring_rules, [
+            ('Telegram Messenger, Inc.', 'telegram messenger, inc.'),
+            ('1337 Services GmbH', '1337 services gmbh'),
+        ])
         self.assertEqual(rules.regex_rules[0][0], '/\\bg-?core\\b/')
         self.assertEqual(rules.regex_rules[0][1].pattern, '\\bg-?core\\b')
 
@@ -531,7 +535,7 @@ class ConditionalAsnTests(ResolverTestCase):
     def test_invalid_conditions_preserve_previous_rules_on_reload(self):
         resolver = self.load_rules('AS15169 domain:googlevideo.com\n')
         old_rules = resolver.asn_match_rules
-        for condition in ('domain:', 'regexp:', 'regexp:[', 'regex:foo',
+        for condition in ('domain:', 'regexp:', 'regexp:[', 'regex:foo', 'Services GmbH',
                           'domain:googlevideo.com domain:youtube.com', 'unknown:value'):
             with self.subTest(condition=condition):
                 self.asn_file.write_text('AS15169 ' + condition, encoding='utf-8')

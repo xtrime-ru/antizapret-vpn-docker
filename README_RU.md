@@ -2,15 +2,15 @@
 
 # AntiZapret VPN в Docker
 
-[![AdGuard Home v1.0.0](https://img.shields.io/badge/AdGuard%20Home-v1.0.0-68BC71?style=flat-square&logo=adguard&logoColor=white)](https://github.com/AdguardTeam/AdGuardHome/releases/tag/v1.0.0)
+[![AdGuard Home v1.0.3](https://img.shields.io/badge/AdGuard%20Home-v1.0.3-68BC71?style=flat-square&logo=adguard&logoColor=white)](https://github.com/AdguardTeam/AdGuardHome/releases/tag/v1.0.3)
 [![wg-easy 15.5.0](https://img.shields.io/badge/wg--easy-15.5.0-88171A?style=flat-square&logo=wireguard&logoColor=white)](https://github.com/wg-easy/wg-easy/releases/tag/v15.5.0)
-[![OpenVPN 2.7.9](https://img.shields.io/badge/OpenVPN-2.7.9-EA7E20?style=flat-square&logo=openvpn&logoColor=white)](https://github.com/OpenVPN/openvpn/releases/tag/v2.7.9)
+[![OpenVPN 2.7.10](https://img.shields.io/badge/OpenVPN-2.7.10-EA7E20?style=flat-square&logo=openvpn&logoColor=white)](https://github.com/OpenVPN/openvpn/releases/tag/v2.7.10)
 [![AmneziaWG tools 3.1.20260812](docs/badges/amneziawg.svg)](https://github.com/amnezia-vpn/amneziawg-tools/releases/tag/v3.1.20260812)
-[![zapret2 1.0.7](https://img.shields.io/badge/zapret2-1.0.7-2563EB?style=flat-square)](https://github.com/vernette/ss-zapret2)
+[![zapret2 1.0.8](https://img.shields.io/badge/zapret2-1.0.8-2563EB?style=flat-square)](https://github.com/vernette/ss-zapret2)
 [![CoreDNS 1.15.0](docs/badges/coredns.svg)](https://github.com/coredns/coredns/releases/tag/v1.15.0)
 
 [![Caddy 2.11.9](https://img.shields.io/badge/Caddy-2.11.9-1F88C0?style=flat-square&logo=caddy&logoColor=white)](https://github.com/caddyserver/caddy/releases/tag/v2.11.9)
-[![ocserv 1.6.0](https://img.shields.io/badge/ocserv-1.6.0-16803C?style=flat-square)](https://gitlab.com/openconnect/ocserv/-/tags/1.6.0)
+[![ocserv 1.6.1](https://img.shields.io/badge/ocserv-1.6.1-16803C?style=flat-square)](https://gitlab.com/openconnect/ocserv/-/tags/1.6.1)
 [![Cloudflare WARP 2026.9.3927.0](https://img.shields.io/badge/Cloudflare%20WARP-2026.9.3927.0-F38020?style=flat-square&logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/cloudflare-one/team-and-resources/devices/cloudflare-one-client/download/#linux)
 [![Docktinel 0.3.1](https://img.shields.io/badge/Docktinel-0.3.1-2496ED?style=flat-square)](https://github.com/xtrime-ru/docktinel)
 
@@ -140,6 +140,7 @@ https://t.me/antizapret_support
 4. При совпадении `dnsmap` выделяет виртуальные IPv4-адреса и создаёт правила DNAT к реальным адресам. Пулы по умолчанию: `14.16.0.0/15` для локального узла и `14.18.0.0/15` для зарубежного.
 5. CoreDNS опрашивает доступные узлы по порядку. При отказе по правилу маршрутизации запрос переходит к следующему серверу. При сетевом таймауте клиент получает `SERVFAIL`, пока фоновые проверки не исключат недоступный узел.
 6. VPN-клиенты направляют виртуальные адреса через туннель. Явные IP/CIDR-списки могут дополнительно создавать маршруты для реальных адресов. См. [Правила маршрутизации: include, exclude и ASN](#правила-маршрутизации-include-exclude-и-asn).
+7. Начиная с версии 6.13.0 в Swarm VPN-трафик по умолчанию выходит через `az-world`. Более специфичные маршруты через `az-local` сохраняют приоритет. В односерверном Compose оба имени указывают на один контейнер.
 
 
 # Установка
@@ -488,6 +489,7 @@ services:
 - Режим Swarm:
    ```shell
    git pull --rebase
+   docker compose --env-file compose.swarm.env pull
    docker pull xtrime/antizapret-vpn:6
    docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:6 compose2swarm | docker stack deploy --prune -c - antizapret
    docker system prune -af
@@ -1306,7 +1308,7 @@ docker compose --env-file compose.swarm.env config | docker run --pull always --
 - `AZ_WORLD_ENABLED=` - включает отдельного клиента `az-world`, отслеживание его IP и checksum мировой конфигурации. Автоматически устанавливается в `1` файлом `compose.swarm.yml`; в односерверном Compose-режиме оставьте переменную пустой.
 - `ADGUARDHOME_PORT=3000`
 - `ADGUARDHOME_USERNAME=admin`
-- `ADGUARDHOME_PASSWORD=`
+- `ADGUARDHOME_PASSWORD=` — Укажите пароль или `ADGUARDHOME_PASSWORD_HASH`. При использовании хеша фоновым задачам выделяется учётная запись `zz-docktinel`.
 - `ADGUARDHOME_PASSWORD_HASH=` - хешированный пароль, берется из файла AdGuardHome.yaml после первого запуска с использованием `ADGUARDHOME_PASSWORD`. Знак доллара `$` в хеше должен быть экранирован вторым знаком доллара: `$$`
 
 ### CoreDNS:
@@ -1343,12 +1345,13 @@ docker compose --env-file compose.swarm.env config | docker run --pull always --
 ### Openvpn-ui
 - `AZ_SUBNET=14.16.0.0` - базовый адрес виртуального маршрута `/14`, передаваемого клиентам; для UI указывается адрес без CIDR-суффикса.
 - `OPENVPN_ADMIN_USERNAME=` - замените имя пользователя по умолчанию на свое
-- `OPENVPN_ADMIN_PASSWORD=` - замените пароль по умолчанию на свой
+- `OPENVPN_ADMIN_PASSWORD=` — Обязателен при первом запуске. Затем уберите переменную, чтобы при перезапуске сохранялся пароль из панели.
 - `OPENVPN_EXTERNAL_IP` - внешний ip вашего сервера, по умолчанию определяется автоматически
 - `OPENVPN_DNS=14.16.0.1` - DNS-адрес для клиентов. Должен быть в `AZ_SUBNET`
 - `OPENVPN_LOCAL_IP_RANGE=10.1.165.0` - подсеть для ovpn-клиентов. Подсеть можно увидеть в журнале adguard или в панели ovpn-ui
 
 ### Wireguard/Wireguard Amnezia
+- `WG_HOST` — Внешний IP-адрес или домен сервера. Укажите его, если при первой настройке не удалось определить IPv4 автоматически.
 - `ROUTES`
 - `WIREGUARD_PASSWORD=` - пароль для админ-панели (используется только во время первичной настройки, пароль можно изменить через веб-интерфейс позже)
 - `WIREGUARD_USERNAME=admin` - имя пользователя для админ-панели (используется только во время первичной настройки)

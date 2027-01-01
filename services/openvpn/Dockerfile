@@ -2,13 +2,13 @@ ARG DOCKTINEL_IMAGE=ghcr.io/xtrime-ru/docktinel:0.3.1
 
 FROM ${DOCKTINEL_IMAGE} AS docktinel
 
-FROM xtrime/antizapret-vpn:6.12.6 AS antizapret
+FROM xtrime/antizapret-vpn:6.13.0 AS antizapret
 
 FROM d3vilh/openvpn-server:0.5.5
 
 RUN apk add -U --no-cache ipcalc grep moreutils logrotate bind-tools && apk del openvpn
 
-ARG OPENVPN_VER=2.7.9
+ARG OPENVPN_VER=2.7.10
 ADD files/socket.patch /socket.patch
 # OpenVPN
 RUN <<-"EOT" bash -ex

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-watch_routes --vpn
+watch_routes --vpn --default-route az-world
 wait_initialized /dev/shm/.inited 8m
 docktinel add check configuration --interval 10s --failures 1 -- /opt/app/healthcheck.sh
 docktinel add job rotate-logs --interval 24h --timeout 30s -- \

@@ -2,9 +2,9 @@ ARG DOCKTINEL_IMAGE=ghcr.io/xtrime-ru/docktinel:0.3.1
 
 FROM ${DOCKTINEL_IMAGE} AS docktinel
 
-FROM xtrime/antizapret-vpn:6.12.6 AS antizapret
+FROM xtrime/antizapret-vpn:6.13.0 AS antizapret
 
-FROM adguard/adguardhome:v1.0.0 AS runtime-base
+FROM adguard/adguardhome:v1.0.3 AS runtime-base
 
 RUN apk --no-cache add iptables apache2-utils yq jq bash curl
 

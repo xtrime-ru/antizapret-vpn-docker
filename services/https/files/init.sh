@@ -44,7 +44,7 @@ detect_public_ipv4() {
     if [ -z "$public_ip" ]; then
         public_ip=$(curl --ipv4 --fail --silent --show-error \
             --max-time "${IP_CHECK_TIMEOUT:-10}" \
-            "${IP_CHECK_URL:-https://api.ipify.org}")
+            "${IP_CHECK_URL:-https://api.ipify.org}") || return 1
     fi
     public_ip=$(printf '%s' "$public_ip" | tr -d '[:space:]')
 
@@ -75,7 +75,13 @@ resolve_certificate_identity() {
         CERT_IDENTITY=$(normalize_domain "$CERT_IDENTITY")
         CERT_TYPE="dns"
     else
-        CERT_IDENTITY=$(detect_public_ipv4)
+        if ! CERT_IDENTITY=$(detect_public_ipv4); then
+            [ -z "${PROXY_IP:-}" ] || exit 1
+            [ "$(cat "$CERT_TYPE_FILE" 2>/dev/null)" = ip ] || exit 1
+            CERT_IDENTITY=$(cat "$CERT_IDENTITY_FILE")
+            validate_ipv4 "$CERT_IDENTITY" || { echo "[ERROR] Invalid saved IPv4 address" >&2; exit 1; }
+            echo "[WARN] Using previously detected address: $CERT_IDENTITY" >&2
+        fi
         CERT_TYPE="ip"
     fi
 
@@ -216,6 +222,9 @@ EOF
 $site_address {
 EOF
         write_tls_policy "$PROXY_HOST"
+        if [ "$internal_host" = "adguard.antizapret" ]; then
+            echo '  respond /dns-query* 403' >>"$CONFIG_FILE"
+        fi
         cat <<EOF >>"$CONFIG_FILE"
   header {
     -X-Frame-Options

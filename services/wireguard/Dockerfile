@@ -3,7 +3,7 @@ ARG DOCKTINEL_IMAGE=ghcr.io/xtrime-ru/docktinel:0.3.1
 
 FROM ${DOCKTINEL_IMAGE} AS docktinel
 
-FROM xtrime/antizapret-vpn:6.12.6 AS antizapret
+FROM xtrime/antizapret-vpn:6.13.0 AS antizapret
 
 FROM ${IMAGE} AS awg-tools-build
 
@@ -23,7 +23,7 @@ COPY --from=awg-tools-build /tmp/amneziawg-tools/src/wg /usr/bin/awg
 COPY --from=awg-tools-build /tmp/amneziawg-tools/src/wg-quick/linux.bash /usr/bin/awg-quick
 
 RUN apk del -U -r --no-cache iptables \
-    && apk add -U --no-cache iptables curl bind-tools ipcalc sqlite bird2 gettext \
+    && apk add -U --no-cache iptables curl bind-tools ipcalc sqlite jq bird2 gettext \
     && chmod +x /usr/bin/awg /usr/bin/awg-quick \
     && apk cache clean
 

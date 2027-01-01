@@ -7,7 +7,7 @@ services:
       - DOCKTINEL_STARTUP_TIMEOUT=10m
     hostname: filebrowser.antizapret
     restart: unless-stopped
-    image: xtrime/antizapret-vpn-filebrowser:6.12.3
+    image: xtrime/antizapret-vpn-filebrowser:6.13.0
     build: 
       context: .
       args:

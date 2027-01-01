@@ -4,10 +4,11 @@ set -eo pipefail
 INIT_FILE="/dev/shm/.inited"
 [ ! -f "$INIT_FILE" ] && exit 0;
 
-ADGUARDHOME_USERNAME=${ADGUARDHOME_USERNAME:-"admin"}
+LOGIN="${ADGUARDHOME_USERNAME:-admin}:$ADGUARDHOME_PASSWORD"
+if [[ -z $ADGUARDHOME_PASSWORD && -n $ADGUARDHOME_PASSWORD_HASH ]]; then
+    IFS= read -r LOGIN < /dev/shm/.maintenance_login
+fi
 ADGUARDHOME_PORT=${ADGUARDHOME_PORT:-"3000"}
-
-AUTH=$(echo -n "$ADGUARDHOME_USERNAME:$ADGUARDHOME_PASSWORD" | base64)
 
 DNS_DEPENDENCY_STATE_FILE=/dev/shm/.dns_dependencies
 source /root/dns-reload.sh
@@ -16,7 +17,7 @@ adguard_api() {
     local path=$1
     shift
     curl -fsS --connect-timeout 2 --max-time 15 \
-        "http://127.0.0.1:$ADGUARDHOME_PORT$path" -H "Authorization: Basic $AUTH" "$@"
+        "http://127.0.0.1:$ADGUARDHOME_PORT$path" --user "$LOGIN" "$@"
 }
 
 # resolve domain address to ip address
@@ -83,10 +84,10 @@ if [ "$NEW_MD5" != "$OLD_MD5" ]; then
 
     # AdGuard permits only one filter update at a time.
     for whitelist in false true; do
-        response=$(curl --connect-timeout 2 --max-time 60 -sS --write-out '\n%{http_code}' \
+        response=$(curl --connect-timeout 2 --max-time 150 -sS --write-out '\n%{http_code}' \
             "http://127.0.0.1:$ADGUARDHOME_PORT/control/filtering/refresh" \
             -X POST -H 'Content-Type: application/json' \
-            -H "Authorization: Basic $AUTH" \
+            --user "$LOGIN" \
             --data-raw "{\"whitelist\":$whitelist}") || exit 1
 
         case "$response" in

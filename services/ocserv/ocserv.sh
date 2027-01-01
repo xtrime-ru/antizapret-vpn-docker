@@ -115,6 +115,15 @@ if ! iptables -t mangle -C FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --cl
     iptables -t mangle -I FORWARD 1 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
 fi
 
+# Panels without a return route need NAT. Keep VPN client IPs visible to DNS.
+DOCKER_SUBNET=$(ip -4 route show dev eth0 scope link | awk 'NR == 1 {print $1}')
+: "${DOCKER_SUBNET:?Cannot determine Docker subnet on eth0}"
+iptables -t nat -N masq_not_local
+iptables -t nat -A POSTROUTING -s "$OC_IPV4_CIDR" -d "$DOCKER_SUBNET" -j masq_not_local
+iptables -t nat -A masq_not_local -p tcp --dport 53 -j RETURN
+iptables -t nat -A masq_not_local -p udp --dport 53 -j RETURN
+iptables -t nat -A masq_not_local -j MASQUERADE
+
 mkdir -p /dev/net
 if [ ! -c /dev/net/tun ]; then
     mknod /dev/net/tun c 10 200

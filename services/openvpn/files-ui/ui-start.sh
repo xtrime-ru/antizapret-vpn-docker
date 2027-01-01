@@ -42,6 +42,8 @@ EOS
 fi
 
 sqlite3 /opt/openvpn-ui/db/data.db <<EOS
+    update settings set m_i_network='unix', m_i_address='/etc/openvpn/run/management.sock' where profile='default';
+    update o_v_config set management='/etc/openvpn/run/management.sock unix' where profile='default';
     update o_v_client_config set server_address = '${OPENVPN_EXTERNAL_IP}' where profile = 'default';
     update o_v_config set
         server = 'server ${OPENVPN_LOCAL_IP_RANGE} 255.255.255.0',
@@ -67,6 +69,26 @@ sqlite3 /opt/openvpn-ui/db/data.db <<EOS
     where profile = 'default' and (select value from missing) is not null;
 EOS
 [ $? -gt 0 ] && echo "SQLite migration failed" && exit 1
+
+# The UI creates the built-in administrator by name only when it is absent.
+# Let it generate its own password hash. Never remove a conflicting account.
+db=/opt/openvpn-ui/db/data.db
+admin=""
+has_users=$(sqlite3 "$db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='user';")
+if [[ "$has_users" == 1 ]]; then
+    admin=$(sqlite3 "$db" "SELECT id FROM user WHERE name='Administrator' AND is_admin=1;")
+fi
+if [[ -z "$OPENVPN_ADMIN_PASSWORD" ]]; then
+    : "${admin:?Set OPENVPN_ADMIN_PASSWORD for initial OpenVPN UI setup}"
+elif [[ "$has_users" == 1 ]]; then
+    login=${OPENVPN_ADMIN_USERNAME:-admin}
+    login=${login//\'/\'\'}
+    conflict=$(sqlite3 "$db" "SELECT count(*) FROM user
+        WHERE (id=1 OR name='Administrator' OR login='$login' OR email='root@localhost')
+          AND NOT (id=1 AND name='Administrator' AND is_admin=1);")
+    [[ "$conflict" == 0 ]] || { echo "OpenVPN administrator conflicts with an existing account" >&2; exit 1; }
+    sqlite3 "$db" "DELETE FROM user WHERE id=1 AND name='Administrator' AND is_admin=1;"
+fi
 echo "OpenVPN UI configuration prepared"
 
 port=$(awk -F= '/^[[:space:]]*httpport[[:space:]]*=/ {gsub(/[[:space:]"\r]/, "", $2); print $2; exit}' conf/app.conf)

@@ -5,8 +5,22 @@ HERE="$(dirname "$(readlink -f "${0}")")"
 cd "$HERE"
 export LC_ALL=C.UTF-8
 
-(cat "config/custom/include-ips-custom.txt"; echo ""; cat "config/include-ips-dist.txt") | awk -f scripts/sanitize-lists.awk | (grep -v -E -f config/custom/exclude-ips-custom.txt || echo "") | sort | uniq > temp/ips.txt
-(cat "config/custom/include-ips-world-custom.txt"; echo ""; cat "config/include-ips-world-dist.txt") | awk -f scripts/sanitize-lists.awk | (grep -v -E -f config/custom/exclude-ips-world-custom.txt || echo "") | sort | uniq > temp/ips-world.txt
+# Match exclusions before adding /32 so anchored patterns still match bare IPs.
+for name in ips ips-world; do
+    (
+        set -o pipefail
+        inputs=()
+        for file in "config/custom/include-$name-custom.txt" "config/include-$name-dist.txt"; do
+            [[ ! -f $file ]] || inputs+=("$file")
+        done
+        exclude="config/custom/exclude-$name-custom.txt"
+        [[ -f $exclude ]] || exclude=/dev/null
+        awk -f scripts/sanitize-asn-lists.awk "$exclude" > temp/.ip-exclusions
+        awk -f scripts/sanitize-lists.awk /dev/null "${inputs[@]}" |
+            { grep -vE -f temp/.ip-exclusions || [[ $? == 1 ]]; } |
+            sed '/\//!s/$/\/32/' | sort -u > "temp/$name.txt"
+    )
+done
 (cat "config/custom/include-asn-custom.txt"; echo ""; cat "config/include-asn-dist.txt") | awk -f scripts/sanitize-asn-lists.awk | (grep -v -i -F -w -f <(awk -f scripts/sanitize-asn-lists.awk config/custom/exclude-asn-custom.txt) || echo "") | sort -f | uniq -i > temp/asn.txt
 (cat "config/custom/include-asn-world-custom.txt"; echo ""; cat "config/include-asn-world-dist.txt") | awk -f scripts/sanitize-asn-lists.awk | (grep -v -i -F -w -f <(awk -f scripts/sanitize-asn-lists.awk config/custom/exclude-asn-world-custom.txt) || echo "") | sort -f | uniq -i > temp/asn-world.txt
 

@@ -32,5 +32,16 @@ while IFS=$'\t' read -r source compose target repository; do
     for version in "${versions[@]}"; do
         tags+=(--set "$target.tags=xtrime/$repository:$version")
     done
-    (cd "$source" && docker buildx bake -f "$compose" "${tags[@]}" --push "$target")
+    bake=(-f "$compose")
+    case "$target" in
+        adguard|ocserv|openvpn|proxy|base)
+            # Build routes from this checkout, even when publishing only one service.
+            bake+=(-f ../antizapret/docker-compose.yml --allow=fs.read=../antizapret
+                --set antizapret.context=../antizapret
+                --set antizapret.target=service-runtime
+                --set antizapret.output=type=cacheonly
+                --set "$target.contexts.antizapret=target:antizapret")
+            ;;
+    esac
+    (cd "$source" && docker buildx bake "${bake[@]}" "${tags[@]}" --push "$target")
 done <<< "$images"

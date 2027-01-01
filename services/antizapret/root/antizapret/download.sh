@@ -35,18 +35,16 @@ function download_list() {
     else
         echo "Failed to download some URLs or resulting file is empty, keeping old file"
         rm -f "$tmp_file"
-        if [ ! -f "$output_file" ]; then
-          echo "File not found. Creating empty: $output_file"
-          touch "$output_file"
-        fi
         return 1
     fi
 }
 
-download_list "$IPS_URL" "config/include-ips-dist.txt" || exit 1
-download_list "$IPS_WORLD_URL" "config/include-ips-world-dist.txt" || exit 1
-download_list "$ASN_URL" "config/include-asn-dist.txt" || exit 1
-download_list "$ASN_WORLD_URL" "config/include-asn-world-dist.txt" || exit 1
+# One unavailable list must not stop updates of the others.
+FAILED=0
+download_list "$IPS_URL" "config/include-ips-dist.txt" || FAILED=1
+download_list "$IPS_WORLD_URL" "config/include-ips-world-dist.txt" || FAILED=1
+download_list "$ASN_URL" "config/include-asn-dist.txt" || FAILED=1
+download_list "$ASN_WORLD_URL" "config/include-asn-world-dist.txt" || FAILED=1
 
 if [[ "$UPDATED" == "true" ]]; then
   for list in config/*-dist.txt; do
@@ -54,4 +52,4 @@ if [[ "$UPDATED" == "true" ]]; then
   done
 fi
 
-exit 0
+exit "$FAILED"

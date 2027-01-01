@@ -105,7 +105,7 @@ func parseArgs() (*app, time.Duration, error) {
 	flag.StringVar(&cfg.self, "self", self, "current host name")
 	flag.BoolVar(&cfg.vpn, "vpn", false, "manage VPN-specific routes")
 	flag.BoolVar(&cfg.verbose, "verbose", false, "enable verbose route logs")
-	flag.StringVar(&cfg.defaultRoute, "default-route", "az-local", "default VPN route host")
+	flag.StringVar(&cfg.defaultRoute, "default-route", "az-world", "default VPN route host")
 	flag.Float64Var(&intervalSeconds, "interval", 10., "route check interval in seconds")
 	flag.Parse()
 

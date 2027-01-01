@@ -8,6 +8,19 @@ import (
 	"github.com/moby/moby/client"
 )
 
+func TestAntizapretStartsBeforeAPIWithEmptyASN(t *testing.T) {
+	f := fixtureWithHost(t, "antizapret", `
+mkdir -p /root/antizapret/config/custom
+printf '\n' > /tmp/asn.txt
+exec /usr/local/lib/docktinel/entrypoint sh -c 'exec /init.sh > /tmp/startup.log'`, &container.HostConfig{
+		CapAdd: []string{"NET_ADMIN"},
+	}, "ASN_URL=file:///tmp/asn.txt", "ASN_FILES=/root/antizapret/result/asn.txt", "IPTABLES_SAVE_DISABLED=1")
+	f.runtime()
+	f.mustExec("grep", "-Fx", "Rules updated", "/tmp/startup.log")
+	f.mustExec("awk", "NF {exit 1}", "/root/antizapret/result/asn.txt")
+	f.mustExec("curl", "--retry", "3", "--retry-connrefused", "-fsS", "http://127.0.0.1/config-md5/")
+}
+
 func TestAntizapretDoallRecoversAfterSIGKILL(t *testing.T) {
 	f := newFixture(t, "antizapret", `
 cd /root/antizapret
@@ -26,7 +39,7 @@ cat > parse.sh <<'SH'
 printf '192.0.2.0/24\n' > result/ips.txt
 SH
 chmod +x download.sh parse.sh
-/usr/bin/doall
+/usr/bin/doall --defer-update
 exec sleep infinity
 `)
 	eventually(t, func(ctx context.Context) (int, error) {
@@ -139,6 +152,38 @@ rm /root/antizapret/config/custom/new.txt
 `)
 }
 
+func TestAntizapretRefreshStateSettlesWithRealAPI(t *testing.T) {
+	// The mocked API in the test above hides changes that /update/ makes itself.
+	f := newFixture(t, "antizapret", `mkdir -p /root/antizapret/result /root/antizapret/config/custom
+printf 'DOALL_DISABLED=1\n' > /etc/default/antizapret
+printf 'example.org\nexample.net\n' > /root/antizapret/config/custom/include-hosts-custom.txt
+# Files saved on Windows must not look changed after the API has read them.
+printf '^example\\.org$\r\n\r\n' > /root/antizapret/config/custom/exclude-hosts-custom.txt
+CLIENT=az-local exec /opt/api/app`)
+	eventually(t, func(ctx context.Context) (int, error) {
+		_, code, err := f.exec(ctx, "curl", "-fsS", "http://127.0.0.1/config-md5/")
+		return code, err
+	}, func(code int) bool { return code == 0 })
+	f.mustExec("bash", "-euo", "pipefail", "-c", `
+list() { curl -fsS 'http://127.0.0.1/list/?file=/root/antizapret/config/custom/include-hosts-custom.txt'; }
+/refresh-state.sh
+list | grep -Fx '@@||example.net^$dnsrewrite,client=az-local'
+if list | grep -F example.org; then exit 1; fi
+before=$(curl -fsS http://127.0.0.1/config-md5/)
+# The API must not publish the checksum of patterns that it does not use yet.
+printf '(\n' > /root/antizapret/config/custom/exclude-hosts-custom.txt
+if curl -fsS -X POST http://127.0.0.1/doall/; then exit 1; fi
+[[ "$(curl -fsS http://127.0.0.1/config-md5/)" == "$before" ]]
+# Remove the exclusion and do what the File Browser hook does.
+: > /root/antizapret/config/custom/exclude-hosts-custom.txt
+curl -fsS -X POST http://127.0.0.1/doall/ > /dev/null
+[[ "$(curl -fsS http://127.0.0.1/config-md5/)" != "$before" ]]
+list | grep -Fx '@@||example.org^$dnsrewrite,client=az-local'
+/refresh-state.sh
+[[ ! -e /dev/shm/.config_prepared_md5 ]]
+`)
+}
+
 func TestAdGuardBatchedClientsAndCacheClearRetry(t *testing.T) {
 	f := newFixture(t, "adguard", "exec sleep infinity", "AZ_WORLD_ENABLED=1")
 	f.mustExec("bash", "-euo", "pipefail", "-c", `
@@ -244,6 +289,9 @@ func TestOcservLoadsListsPublishedWhileWaitingForCertificate(t *testing.T) {
 		NetworkMode: "none", CapAdd: []string{"NET_ADMIN"},
 	}, "HTTPS_CERT_DIR=/tmp/certs", "CERT_WAIT_TIMEOUT=15")
 	f.mustExec("bash", "-euo", "pipefail", "-c", `
+ip link add eth0 type dummy
+ip addr add 192.0.2.2/24 dev eth0
+ip link set eth0 up
 result=/opt/antizapret/result
 mkdir -p "$result" "$HTTPS_CERT_DIR" /tmp/probe-bin
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=test.example -keyout /tmp/test.key -out /tmp/test.crt 2>/dev/null
@@ -267,6 +315,10 @@ md5sum "$result/ips.txt" | cut -d ' ' -f1 > "$result/.ips-md5"
 mv /tmp/test.key "$HTTPS_CERT_DIR/certificate.key"
 mv /tmp/test.crt "$HTTPS_CERT_DIR/certificate.crt"
 wait "$pid"
+iptables -t nat -C POSTROUTING -s 10.1.164.0/24 -d 192.0.2.0/24 -j masq_not_local
+iptables -t nat -C masq_not_local -p tcp --dport 53 -j RETURN
+iptables -t nat -C masq_not_local -p udp --dport 53 -j RETURN
+iptables -t nat -C masq_not_local -j MASQUERADE
 grep -Fx 'route = 192.0.2.0/24' /run/ocserv/config-per-group/az
 cmp "$result/.ips-md5" /dev/shm/.config_md5
 /healthcheck.sh

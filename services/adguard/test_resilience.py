@@ -122,6 +122,23 @@ class ConfigMigrationTests(unittest.TestCase):
         )
         return json.loads(result.stdout)
 
+    def test_maintenance_account_does_not_displace_the_administrator(self):
+        # AdGuard saves users sorted by name and does not start with duplicates. After
+        # a rollback, an image without this account also renames the first user.
+        maintenance = "zz-docktinel"
+        for saved, username in ((["admin"], "operator"), (["operator", maintenance], "operator"),
+                                ([maintenance, "zzz"], "zzz"), (["zzz", "zzz"], "zzz")):
+            for maintenance_hash in ("new", ""):
+                with self.subTest(saved=saved, maintenance_hash=maintenance_hash):
+                    users = [{"name": name, "password": "old"} for name in saved]
+                    config = self.migrate({**self.config(), "users": users}, ADGUARDHOME_USERNAME=username,
+                                          ADGUARDHOME_PASSWORD_HASH="hash", MAINTENANCE_USERNAME=maintenance,
+                                          MAINTENANCE_PASSWORD_HASH=maintenance_hash)
+                    expected = [{"name": username, "password": "hash"}]
+                    if maintenance_hash:
+                        expected.append({"name": maintenance, "password": maintenance_hash})
+                    self.assertEqual(config["users"], expected)
+
     def config(self, fallback=None):
         config = json.loads(subprocess.check_output(
             [os.environ.get("YQ", "yq"), "-o=json", str(ROOT / "AdGuardHome.yaml")], text=True
@@ -182,9 +199,11 @@ class DNSReloadTests(unittest.TestCase):
             )
             curl = work / "curl"
             curl.write_text('''#!/usr/bin/env bash
-for arg in "$@"; do
-    case "$arg" in http://*) url=$arg ;; esac
+while (($#)); do
+    case "$1" in http://*) url=$1 ;; --user) shift; user=$1 ;; esac
+    shift
 done
+if [[ $url == */control/* && $user != "$EXPECTED_USER" ]]; then exit 22; fi
 echo "$url" >> "$API_LOG"
 case "$url" in
     */control/clients)
@@ -210,7 +229,10 @@ esac
             ).replace("/root/dns-reload.sh", str(ROOT / "dns-reload.sh"))
             env = {**os.environ, "PATH": tmp + os.pathsep + os.environ["PATH"],
                    "API_LOG": str(work / "requests"), "AZ_WORLD_ENABLED": "1"}
-            for _ in range(2):
+            (work / ".maintenance_login").write_text("zz-docktinel:random\n")
+            for password, login in (("p" * 64, "admin:" + "p" * 64), ("", "zz-docktinel:random")):
+                env.update(ADGUARDHOME_USERNAME="admin", ADGUARDHOME_PASSWORD=password,
+                           ADGUARDHOME_PASSWORD_HASH="hash", EXPECTED_USER=login)
                 result = subprocess.run(["bash", "-c", script], env=env,
                                         capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -292,6 +314,19 @@ adguard_api() {
                 env={**os.environ, "TEST_DIR": tmp}, capture_output=True, text=True, timeout=5,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class RoutesTests(unittest.TestCase):
+    def test_adguard_address_does_not_depend_on_line_breaks(self):
+        line = next(line for line in (ROOT / "entrypoint.sh").read_text().splitlines()
+                    if line.startswith("ADGUARD_ADDRESS="))
+        entries = ["ocserv:10.1.164.0/24;", "my-adguard:192.0.2.1;", "adguard:14.16.0.1;", "az-local:14.16.0.0/15;"]
+        for separator in ("\n", "", " "):
+            with self.subTest(separator=separator):
+                result = subprocess.run(["bash", "-c", line + '; printf "%s" "$ADGUARD_ADDRESS"'],
+                                        env={**os.environ, "ROUTES": separator.join(entries)},
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.stdout, "14.16.0.1", result.stderr)
 
 
 if __name__ == "__main__":

@@ -7,5 +7,5 @@ docktinel add check dns-serving --interval 1m --timeout 15s --failures 3 -- \
     bash -c 'exec 3<>/dev/tcp/127.0.0.1/53'
 # Updating clients, DNS endpoints and changed custom rules is maintenance. Its
 # failure must not turn a working resolver into a restart loop.
-docktinel add job refresh-state --interval 10s --timeout 3m -- \
+docktinel add job refresh-state --interval 10s --timeout 6m -- \
     /root/refresh-state.sh
