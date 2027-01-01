@@ -42,6 +42,8 @@ EOS
 fi
 
 sqlite3 /opt/openvpn-ui/db/data.db <<EOS
+    update settings set m_i_network='unix', m_i_address='/etc/openvpn/run/management.sock' where profile='default';
+    update o_v_config set management='/etc/openvpn/run/management.sock unix' where profile='default';
     update o_v_client_config set server_address = '${OPENVPN_EXTERNAL_IP}' where profile = 'default';
     update o_v_config set
         server = 'server ${OPENVPN_LOCAL_IP_RANGE} 255.255.255.0',
