@@ -24,7 +24,7 @@ fi
 
 cp -n /root/AdGuardHome.yaml /opt/adguardhome/conf/AdGuardHome.yaml
 
-ADGUARD_ADDRESS=$(echo "$ROUTES" | grep -E 'adguard:' | head -n1 | cut -d: -f2 | tr -d '[:space:];')
+ADGUARD_ADDRESS=$(echo "$ROUTES" | tr -d '[:space:]' | tr ';' '\n' | sed -n 's/^adguard://p' | head -n1)
 if [[ ! "$ADGUARD_ADDRESS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
     echo "Error: ROUTES must contain adguard:<ipv4-address>;" >&2
     exit 1

@@ -316,5 +316,18 @@ adguard_api() {
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
+class RoutesTests(unittest.TestCase):
+    def test_adguard_address_does_not_depend_on_line_breaks(self):
+        line = next(line for line in (ROOT / "entrypoint.sh").read_text().splitlines()
+                    if line.startswith("ADGUARD_ADDRESS="))
+        entries = ["ocserv:10.1.164.0/24;", "my-adguard:192.0.2.1;", "adguard:14.16.0.1;", "az-local:14.16.0.0/15;"]
+        for separator in ("\n", "", " "):
+            with self.subTest(separator=separator):
+                result = subprocess.run(["bash", "-c", line + '; printf "%s" "$ADGUARD_ADDRESS"'],
+                                        env={**os.environ, "ROUTES": separator.join(entries)},
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.stdout, "14.16.0.1", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
