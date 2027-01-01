@@ -1317,7 +1317,7 @@ You can define these variables in docker-compose.override.yml file for your need
 - `AZ_WORLD_ENABLED=` - enables the separate `az-world` client, IP tracking, and world configuration checksum. Set automatically to `1` by `compose.swarm.yml`; leave unset in single-server Compose mode.
 - `ADGUARDHOME_PORT=3000`
 - `ADGUARDHOME_USERNAME=admin`
-- `ADGUARDHOME_PASSWORD=`
+- `ADGUARDHOME_PASSWORD=` — Set this password or `ADGUARDHOME_PASSWORD_HASH`. The hash option reserves `zz-docktinel` for background jobs.
 - `ADGUARDHOME_PASSWORD_HASH=` - hashed password, taken from the AdGuardHome.yaml file after the first run using `ADGUARDHOME_PASSWORD`. Dollar sign `$` in hash must be escaped with another dollar sign: `$$`
 
 ### CoreDNS: 

@@ -2,14 +2,27 @@
 
 INIT_FILE="/dev/shm/.inited"
 
-cp -n /root/AdGuardHome.yaml /opt/adguardhome/conf/AdGuardHome.yaml
-
 ADGUARDHOME_PORT=${ADGUARDHOME_PORT:-"3000"}
 ADGUARDHOME_USERNAME=${ADGUARDHOME_USERNAME:-"admin"}
-if [[ -n $ADGUARDHOME_PASSWORD ]]; then
-    ADGUARDHOME_PASSWORD_HASH=$(htpasswd -B -C 10 -n -b "$ADGUARDHOME_USERNAME" "$ADGUARDHOME_PASSWORD")
-    ADGUARDHOME_PASSWORD_HASH=${ADGUARDHOME_PASSWORD_HASH#*:}
+MAINTENANCE_USERNAME="zz-docktinel"
+MAINTENANCE_PASSWORD_HASH=""
+if [[ $ADGUARDHOME_USERNAME == "$MAINTENANCE_USERNAME" ]]; then
+    echo "Error: $MAINTENANCE_USERNAME is reserved for maintenance" >&2
+    exit 1
 fi
+if [[ -n $ADGUARDHOME_PASSWORD ]]; then
+    ADGUARDHOME_PASSWORD_HASH=$(htpasswd -B -C 10 -n -b "$ADGUARDHOME_USERNAME" "$ADGUARDHOME_PASSWORD") || exit 1
+    ADGUARDHOME_PASSWORD_HASH=${ADGUARDHOME_PASSWORD_HASH#*:}
+else
+    : "${ADGUARDHOME_PASSWORD_HASH:?Set ADGUARDHOME_PASSWORD or ADGUARDHOME_PASSWORD_HASH}"
+    # Basic Auth needs a password. Keep the administrator's hash unchanged.
+    MAINTENANCE_PASSWORD=$(set -o pipefail; head -c 32 /dev/urandom | base64) || exit 1
+    (umask 077 && printf '%s\n' "$MAINTENANCE_USERNAME:$MAINTENANCE_PASSWORD" > /dev/shm/.maintenance_login) || exit 1
+    MAINTENANCE_PASSWORD_HASH=$(htpasswd -B -C 10 -n -b "$MAINTENANCE_USERNAME" "$MAINTENANCE_PASSWORD") || exit 1
+    MAINTENANCE_PASSWORD_HASH=${MAINTENANCE_PASSWORD_HASH#*:}
+fi
+
+cp -n /root/AdGuardHome.yaml /opt/adguardhome/conf/AdGuardHome.yaml
 
 ADGUARD_ADDRESS=$(echo "$ROUTES" | grep -E 'adguard:' | head -n1 | cut -d: -f2 | tr -d '[:space:];')
 if [[ ! "$ADGUARD_ADDRESS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
@@ -92,6 +105,8 @@ fi
 ADGUARDHOME_PORT="$ADGUARDHOME_PORT" \
 ADGUARDHOME_USERNAME="$ADGUARDHOME_USERNAME" \
 ADGUARDHOME_PASSWORD_HASH="$ADGUARDHOME_PASSWORD_HASH" \
+MAINTENANCE_USERNAME="$MAINTENANCE_USERNAME" \
+MAINTENANCE_PASSWORD_HASH="$MAINTENANCE_PASSWORD_HASH" \
 AZ_LOCAL_HOST="$AZ_LOCAL_HOST" \
 AZ_WORLD_CLIENT_IDS="$AZ_WORLD_CLIENT_IDS" \
 COREDNS_HOST="$COREDNS_HOST" \
@@ -105,8 +120,12 @@ yq -i '
     .http.doh.insecure_enabled=true |
     .dns.use_private_ptr_resolvers=false |
     .dns.local_ptr_upstreams=[] |
+    .users |= map(select(.name != strenv(MAINTENANCE_USERNAME))) |
     .users[0].name=strenv(ADGUARDHOME_USERNAME) |
     .users[0].password=strenv(ADGUARDHOME_PASSWORD_HASH) |
+    .users |= unique_by(.name) |
+    with(select(strenv(MAINTENANCE_PASSWORD_HASH) != "");
+        .users += [{"name": strenv(MAINTENANCE_USERNAME), "password": strenv(MAINTENANCE_PASSWORD_HASH)}]) |
     (.clients.persistent[] | select(.name == "az-local") | .ids) = (["az-local", strenv(AZ_LOCAL_HOST)] | map(select(. != ""))) |
     (.clients.persistent[] | select(.name == "az-world") | .ids) = env(AZ_WORLD_CLIENT_IDS) |
     (.clients.persistent[] | select(.name == "coredns") | .ids) = (["coredns", strenv(COREDNS_HOST)] | map(select(. != ""))) |

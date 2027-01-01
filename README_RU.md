@@ -1306,7 +1306,7 @@ docker compose --env-file compose.swarm.env config | docker run --pull always --
 - `AZ_WORLD_ENABLED=` - включает отдельного клиента `az-world`, отслеживание его IP и checksum мировой конфигурации. Автоматически устанавливается в `1` файлом `compose.swarm.yml`; в односерверном Compose-режиме оставьте переменную пустой.
 - `ADGUARDHOME_PORT=3000`
 - `ADGUARDHOME_USERNAME=admin`
-- `ADGUARDHOME_PASSWORD=`
+- `ADGUARDHOME_PASSWORD=` — Укажите пароль или `ADGUARDHOME_PASSWORD_HASH`. При использовании хеша фоновым задачам выделяется учётная запись `zz-docktinel`.
 - `ADGUARDHOME_PASSWORD_HASH=` - хешированный пароль, берется из файла AdGuardHome.yaml после первого запуска с использованием `ADGUARDHOME_PASSWORD`. Знак доллара `$` в хеше должен быть экранирован вторым знаком доллара: `$$`
 
 ### CoreDNS:
