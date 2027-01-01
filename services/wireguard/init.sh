@@ -9,14 +9,22 @@ is_ipv4() {
     [[ "$1" =~ ^$octet\.$octet\.$octet\.$octet$ ]]
 }
 
+DB_FILE="/etc/wireguard/wg-easy.db"
 if [ -z "$WG_HOST" ]; then
     if ip="$(curl -4 --fail --silent --show-error --connect-timeout 5 --max-time 5 \
         --retry 2 https://icanhazip.com)" && is_ipv4 "$ip"; then
-        export WG_HOST="$ip"
-    else
-        echo "Warning: Could not determine a valid public IPv4 address; preserving the saved host." >&2
+        WG_HOST="$ip"
+    elif [ -s "$DB_FILE" ]; then
+        # Only a completed setup can safely start without a freshly detected IP.
+        WG_HOST=$(sqlite3 -readonly "$DB_FILE" "
+            SELECT trim(host) FROM user_configs_table
+            WHERE id=(SELECT name FROM interfaces_table LIMIT 1)
+              AND (SELECT setup_step FROM general_table WHERE id=1)=0;") || exit 1
+        echo "Warning: Public IPv4 detection failed, trying the saved host." >&2
     fi
 fi
+: "${WG_HOST:?Cannot determine public IP. Set WG_HOST before starting WireGuard}"
+export WG_HOST
 
 export WG_DEFAULT_ADDRESS=${WG_DEFAULT_ADDRESS:-"10.1.166.x"}
 export WG_PORT=${WG_PORT:-51820}
@@ -127,7 +135,6 @@ iptables -D FORWARD -o ${WG_INTERFACE} -j ACCEPT;
 EOF
 )
 
-DB_FILE="/etc/wireguard/wg-easy.db"
 WG_JSON="/etc/wireguard/wg0.json"
 
 # Convert allowed IPs to JSON array for database
@@ -137,7 +144,6 @@ DNS_JSON="[\"${WG_DEFAULT_DNS_VALUE}\"]"
 update_db() {
     local post_up
     local post_down
-    local host_update=""
     local interface_name
     # wg-easy renames the interface after this script runs. Update the current
     # row so changes also apply when WG_INTERFACE has just been changed.
@@ -149,9 +155,6 @@ update_db() {
     interface_name=$(sql_escape "$interface_name")
     post_up=$(sql_escape "$CUSTOM_POST_UP")
     post_down=$(sql_escape "$CUSTOM_POST_DOWN")
-    if [ -n "$WG_HOST" ]; then
-        host_update=", host='$(sql_escape "$WG_HOST")'"
-    fi
 
     # Update hooks (PostUp/PostDown)
     sqlite3 "$DB_FILE" "UPDATE hooks_table SET post_up='${post_up}', post_down='${post_down}' WHERE id='${interface_name}';"
@@ -160,7 +163,7 @@ update_db() {
     sqlite3 "$DB_FILE" "UPDATE interfaces_table SET port=${WG_PORT}, ipv4_cidr='${WG_IPV4_CIDR}', mtu=${MTU} WHERE name='${interface_name}';"
 
     # Update user config (allowed IPs, DNS, host, port, persistent keepalive)
-    sqlite3 "$DB_FILE" "UPDATE user_configs_table SET default_allowed_ips='${ALLOWED_IPS_JSON}', default_dns='${DNS_JSON}', default_mtu=${MTU}, port=${WG_PORT}${host_update} WHERE id='${interface_name}';"
+    sqlite3 "$DB_FILE" "UPDATE user_configs_table SET default_allowed_ips='${ALLOWED_IPS_JSON}', default_dns='${DNS_JSON}', default_mtu=${MTU}, port=${WG_PORT}, host='$(sql_escape "$WG_HOST")' WHERE id='${interface_name}';" || return 1
 
     if [ -n "$WG_PERSISTENT_KEEPALIVE" ]; then
         sqlite3 "$DB_FILE" "UPDATE user_configs_table SET default_persistent_keepalive=${WG_PERSISTENT_KEEPALIVE} WHERE id='${interface_name}';"

@@ -1361,6 +1361,7 @@ You can define these variables in docker-compose.override.yml file for your need
 - `OPENVPN_LOCAL_IP_RANGE=10.1.165.0` - subnet for ovpn clients. Subnet can be viewed in adguard journal or in ovpn-ui panel
 
 ### Wireguard/Wireguard Amnezia
+- `WG_HOST` — Public IP or hostname. Set it if automatic IPv4 detection fails during initial setup.
 - `ROUTES` 
 - `WIREGUARD_PASSWORD=` - password for admin panel (used during initial setup only, change password via web UI afterwards)
 - `WIREGUARD_USERNAME=admin` - username for admin panel (used during initial setup only)

@@ -5,6 +5,35 @@ import (
 	"testing"
 )
 
+func TestWireguardRequiresHostUntilSetupIsComplete(t *testing.T) {
+	f := newFixture(t, "wireguard", "exec sleep infinity", "WIREGUARD_PASSWORD=integration-password")
+	f.mustExec("bash", "-ec", `
+mkdir -p /tmp/bin /etc/wireguard /opt/antizapret/result
+echo 192.0.2.0/24 > /opt/antizapret/result/ips.txt
+printf '#!/bin/sh\necho "$INIT_HOST" > /tmp/started\n' > /tmp/bin/node
+printf '#!/bin/sh\necho "${TEST_IP:-invalid}"\n' > /tmp/bin/curl
+chmod +x /tmp/bin/*
+export PATH=/tmp/bin:$PATH
+cd /etc/wireguard
+if /init.sh; then exit 1; fi
+test ! -e wg-easy.db
+for migration in /app/server/database/migrations/*.sql; do sqlite3 wg-easy.db < "$migration"; done
+sqlite3 wg-easy.db "UPDATE user_configs_table SET host='saved.example'; UPDATE general_table SET setup_step=1;"
+if /init.sh; then exit 1; fi
+test ! -e /tmp/started
+sqlite3 wg-easy.db "UPDATE general_table SET setup_step=0;"
+/init.sh
+grep -Fx saved.example /tmp/started
+TEST_IP=192.0.2.21 /init.sh
+grep -Fx 192.0.2.21 /tmp/started
+test "$(sqlite3 wg-easy.db 'SELECT host FROM user_configs_table')" = 192.0.2.21
+sqlite3 wg-easy.db "UPDATE user_configs_table SET host='';"
+if /init.sh; then exit 1; fi
+WG_HOST=manual.example TEST_IP=192.0.2.22 /init.sh
+grep -Fx manual.example /tmp/started
+`)
+}
+
 func TestWireguardMigratesLegacyClients(t *testing.T) {
 	f := newFixture(t, "wireguard", "exec sleep infinity", "WG_HOST=192.0.2.1", "WIREGUARD_PASSWORD=integration-password")
 	output := f.mustExec("bash", "-ec", `mkdir -p /tmp/bin /etc/wireguard /opt/antizapret/result

@@ -1350,6 +1350,7 @@ docker compose --env-file compose.swarm.env config | docker run --pull always --
 - `OPENVPN_LOCAL_IP_RANGE=10.1.165.0` - подсеть для ovpn-клиентов. Подсеть можно увидеть в журнале adguard или в панели ovpn-ui
 
 ### Wireguard/Wireguard Amnezia
+- `WG_HOST` — Внешний IP-адрес или домен сервера. Укажите его, если при первой настройке не удалось определить IPv4 автоматически.
 - `ROUTES`
 - `WIREGUARD_PASSWORD=` - пароль для админ-панели (используется только во время первичной настройки, пароль можно изменить через веб-интерфейс позже)
 - `WIREGUARD_USERNAME=admin` - имя пользователя для админ-панели (используется только во время первичной настройки)
