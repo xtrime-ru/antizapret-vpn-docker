@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
@@ -426,7 +427,8 @@ func adaptList(w http.ResponseWriter, r *http.Request) {
 			reader = resp.Body
 		}
 
-		if resp.Header.Get("Content-Type") == "application/json" && req.Format == "" {
+		mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if mediaType == "application/json" && req.Format == "" {
 			req.Format = "json"
 		}
 
@@ -472,21 +474,24 @@ func adaptList(w http.ResponseWriter, r *http.Request) {
 	render := req.renderer()
 	writer := bufio.NewWriterSize(w, 32*1024)
 	var buffer []listRule
-	processBuffer := func() {
+	// Do not hold the lock while writing: a client that stops reading would block
+	// /update/ and, behind it, every other list.
+	filterBuffer := func() (err error) {
 		excludeMatchersLock.RLock()
 		defer excludeMatchersLock.RUnlock()
-		var err error
 		if req.FilterDist {
-			buffer, err = excludeMatcherDist.Filter(buffer)
-			if err != nil {
-				abort(err)
+			if buffer, err = excludeMatcherDist.Filter(buffer); err != nil {
+				return err
 			}
 		}
 		if req.FilterCustom {
 			buffer, err = excludeMatcherCustom.Filter(buffer)
-			if err != nil {
-				abort(err)
-			}
+		}
+		return err
+	}
+	processBuffer := func() {
+		if err := filterBuffer(); err != nil {
+			abort(err)
 		}
 		for _, rule := range buffer {
 			started = true
@@ -527,23 +532,28 @@ func adaptList(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 }
 
+var excludeDistFile = "/root/antizapret/config/exclude-hosts-dist.txt"
+var excludeCustomFile = "/root/antizapret/config/custom/exclude-hosts-custom.txt"
+
 func updateRegexFilter() error {
 	excludeMatchersLock.Lock()
 	defer excludeMatchersLock.Unlock()
 
-	newDist, err := NewRegexFilter(
-		"/root/antizapret/config/exclude-hosts-dist.txt",
-	)
+	newDist, err := NewRegexFilter(excludeDistFile)
 	if err != nil {
 		return err
 	}
 
-	newCustom, err := NewRegexFilter(
-		"/root/antizapret/config/custom/exclude-hosts-custom.txt",
-	)
+	newCustom, err := NewRegexFilter(excludeCustomFile)
 	if err != nil {
-		_ = newDist.Close()
-		return err
+		if excludeMatcherCustom != nil {
+			_ = newDist.Close()
+			return err
+		}
+		// There is no previous filter at startup. A typo in the custom file must
+		// not take down every list; /update/ keeps failing until it is fixed.
+		log.Printf("[ERROR] custom exclusions are disabled: %v", err)
+		newCustom = &RegexFilter{empty: true}
 	}
 
 	oldDist := excludeMatcherDist
@@ -674,7 +684,10 @@ func main() {
 	defer stop()
 	go func() {
 		fmt.Println("Starting server on http://localhost" + server.Addr)
-		log.Fatal(server.ListenAndServe())
+		// Shutdown makes ListenAndServe return before active requests finish.
+		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
 	}()
 
 	// Block main execution until a termination signal is caught
