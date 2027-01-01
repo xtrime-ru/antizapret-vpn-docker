@@ -167,4 +167,5 @@ if ! timeout --foreground --kill-after=5s 5m /usr/bin/doall; then
     fi
 fi
 
-exec /usr/bin/dnsmap -a 0.0.0.0 --iprange "$AZ_SUBNET" --asn-file "$ASN_FILES"
+# CoreDNS repeats a query over TCP when the answer does not fit into UDP.
+exec /usr/bin/dnsmap --tcp -a 0.0.0.0 --iprange "$AZ_SUBNET" --asn-file "$ASN_FILES"

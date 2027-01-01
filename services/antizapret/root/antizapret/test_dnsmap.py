@@ -429,6 +429,32 @@ class AsnListTests(ResolverTestCase):
 
         self.assertIs(resolver.asn_match_rules, old_rules)
 
+    def test_organization_names_can_start_with_a_number(self):
+        self.asn_file.write_text('1337 Services GmbH\n31173 Services AB\n13238\n', encoding='utf-8')
+
+        rules = dnsmap.ProxyResolver.load_asn_list(self.asn_file)
+
+        self.assertEqual([rule[0] for rule in rules.substring_rules], ['1337 Services GmbH', '31173 Services AB'])
+        self.assertEqual(rules.asn_rules, {13238: '13238'})
+
+    def test_mistyped_conditions_are_not_organization_names(self):
+        for condition in ('domains:example.com', 'Domain:example.com', 'example.com', '*.example.com'):
+            with self.subTest(condition=condition):
+                self.asn_file.write_text('15169 ' + condition, encoding='utf-8')
+                with self.assertRaisesRegex(ValueError, 'Invalid ASN domain condition'):
+                    dnsmap.ProxyResolver.load_asn_list(self.asn_file)
+
+    def test_invalid_rules_are_skipped_at_startup_only(self):
+        self.asn_file.write_text('AS13335 Cloudflare\n/[/\nAS15169 domain:*.example.com\nAS13238\n', encoding='utf-8')
+
+        resolver = self.make_resolver()
+
+        self.assertEqual(resolver.asn_match_rules, dnsmap.AsnMatchRules({13238: 'AS13238'}, [], [], []))
+        for line in ('AS13335 Cloudflare', '/[/', 'AS15169 domain:*.example.com'):
+            self.assertTrue(any(repr(line) in str(call) or line in str(call) for call in self.output.call_args_list))
+        with self.assertRaises(ValueError):
+            resolver.reload_asn_list()
+
     def test_successful_reload_atomically_replaces_sets(self):
         resolver = self.make_resolver()
         resolver.asn_match_rules = dnsmap.AsnMatchRules(
@@ -774,6 +800,25 @@ class ResolverContractTests(ResolverTestCase):
 
         self.assertEqual(str(reply.rr[0].rdata), '14.16.0.2')
         resolver.is_blocked_asn.assert_not_called()
+
+    def test_unroutable_addresses_are_not_mapped(self):
+        for address in ('127.0.0.1', '127.8.8.8', '0.0.0.0'):
+            with self.subTest(address=address):
+                request = DNSRecord.question('blocked.example', 'A')
+                upstream_reply = dns_reply(request, [address])
+                resolver = self.resolver_with_replies([upstream_reply])
+
+                reply = resolver.resolve(request, Mock())
+
+                self.assertIs(reply, upstream_reply)
+                self.assertEqual([str(record.rdata) for record in reply.rr], [address])
+                resolver.add_mappings.assert_not_called()
+
+        request = DNSRecord.question('mixed.example', 'A')
+        resolver = self.resolver_with_replies([dns_reply(request, ['127.0.0.1', '192.0.2.1'])])
+        reply = resolver.resolve(request, Mock())
+        self.assertEqual([str(record.rdata) for record in reply.rr], ['14.16.0.2'])
+        resolver.add_mappings.assert_called_once_with(['192.0.2.1'])
 
     def test_refused_without_asn_match_is_preserved(self):
         request = DNSRecord.question('example.com', 'A')

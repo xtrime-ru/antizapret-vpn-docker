@@ -945,7 +945,7 @@ or none of their networks match, the original filtered response is preserved.
 Each non-empty line may contain:
 
 - An exact ASN number: `AS13335` or `13335`
-- A case-insensitive substring of the raw MaxMind organization name: `Cloudflare`
+- A case-insensitive substring of the raw MaxMind organization name: `Cloudflare`, `1337 Services GmbH`
 - A case-insensitive regular expression enclosed in `/`: `/\bg-?core\b/`
 
 An exact ASN can be restricted to a DNS query hostname with `domain:` or `regexp:`:
@@ -958,7 +958,7 @@ AS21395 regexp:^rr?[0-9]+---sn-example\.googlevideo\.com$
 
 `domain:` matches the domain and its subdomains. `regexp:` matches the queried hostname using Python regular expressions. Both ignore case and the final DNS dot. Each line requires both the ASN and hostname to match; separate lines are alternatives. Use one matcher per line, repeating the ASN to list multiple domains. Commas are part of a regular expression, not list separators. These prefixes follow the domain matcher notation used by v2fly; ASN conditions are a project extension.
 
-Replace an unrestricted ASN entry when adding restrictions: a remaining `AS15169` or matching organization rule still routes all domains in that network. Invalid conditions reject the new list; a running resolver retains its previous rules.
+Replace an unrestricted ASN entry when adding restrictions: a remaining `AS15169` or matching organization rule still routes all domains in that network. Invalid conditions reject the new list; a running resolver retains its previous rules. On startup, `dnsmap` logs and skips only the invalid lines.
 
 Include lists support comments starting with `#`, on separate lines or after a rule. The same comment syntax is supported in exclude files. Distribution rules
 from `ASN_URL` and `ASN_WORLD_URL` are combined with the respective custom include files. Exclude

@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from collections import deque, namedtuple
 from copy import copy
-from ipaddress import IPv4Network
+from ipaddress import IPv4Address, IPv4Network
 
 import idna
 import maxminddb
@@ -81,7 +81,8 @@ class ProxyResolver(BaseResolver):
         self.asn_file = asn_file
         self.asn_match_rules = AsnMatchRules({}, [], [])
         self.asn_list_lock = threading.RLock()
-        asn_count, organization_count = self.reload_asn_list()
+        # There is no previous list at startup: one bad line must not stop DNS.
+        asn_count, organization_count = self.reload_asn_list(strict=False)
         print('Loaded {} ASN numbers and {} organization names'.format(
             asn_count, organization_count
         ))
@@ -135,7 +136,7 @@ class ProxyResolver(BaseResolver):
         return re.compile(pattern, re.IGNORECASE)
 
     @classmethod
-    def load_asn_list(cls, path):
+    def load_asn_list(cls, path, strict=True):
         asn_rules = {}
         substring_rules = []
         regex_rules = []
@@ -148,22 +149,32 @@ class ProxyResolver(BaseResolver):
                     if not line:
                         continue
                     parts = line.split(None, 1)
-                    asn_match = re.fullmatch(r'(?:AS)?([0-9]+)', parts[0], re.IGNORECASE)
-                    if asn_match:
-                        asn = int(asn_match[1])
-                        if len(parts) == 1:
-                            asn_rules[asn] = line
+                    asn_match = re.fullmatch(r'(AS)?([0-9]+)', parts[0], re.IGNORECASE)
+                    # Names such as "1337 Services GmbH" also start with a number. A colon or a
+                    # domain after the number is a condition, possibly a mistyped one.
+                    if (asn_match and not asn_match[1] and len(parts) == 2
+                            and not re.match(r'\S*(?::|\.\w)', parts[1])):
+                        asn_match = None
+                    try:
+                        if asn_match:
+                            asn = int(asn_match[2])
+                            if len(parts) == 1:
+                                asn_rules[asn] = line
+                            else:
+                                domain_rules.append((asn, line, cls.domain_matcher(parts[1])))
+                        elif line.startswith('/') and line.endswith('/'):
+                            regex_rules.append(cls.organization_regex_rule(line))
                         else:
-                            domain_rules.append((asn, line, cls.domain_matcher(parts[1])))
-                    elif line.startswith('/') and line.endswith('/'):
-                        regex_rules.append(cls.organization_regex_rule(line))
-                    else:
-                        substring_rules.append(cls.organization_substring_rule(line))
+                            substring_rules.append(cls.organization_substring_rule(line))
+                    except (ValueError, re.error) as error:
+                        if strict:
+                            raise
+                        print('ERROR: Ignoring invalid ASN rule {!r}: {}'.format(line, error))
         return AsnMatchRules(asn_rules, substring_rules, regex_rules, domain_rules)
 
-    def reload_asn_list(self):
+    def reload_asn_list(self, strict=True):
         with self.asn_list_lock:
-            rules = self.load_asn_list(self.asn_file)
+            rules = self.load_asn_list(self.asn_file, strict)
             self.asn_match_rules = rules
             return (len(rules.asn_rules) + len(rules.domain_rules),
                     len(rules.substring_rules) + len(rules.regex_rules))
@@ -301,6 +312,13 @@ class ProxyResolver(BaseResolver):
             return True
         print('ASN no match for {}: AS{}; organization: {}'.format(address, asn, raw_organization))
         return False
+
+    @staticmethod
+    def is_mappable(address):
+        # Some zones answer 127.0.0.1 or 0.0.0.0 to resolvers they block. DNAT to
+        # such an address makes the client wait for the exit node itself.
+        address = IPv4Address(address)
+        return not address.is_loopback and address not in IPv4Network('0.0.0.0/8')
 
     def get_mapping(self, real_addr):
         with self.mapping_lock:
@@ -543,7 +561,11 @@ class ProxyResolver(BaseResolver):
                 for record in reply.rr:
                     if record.rtype == QTYPE.CNAME:
                         continue
+                    if record.rtype == QTYPE.A and not self.is_mappable(str(record.rdata)):
+                        continue
                     newrr.append(record)
+                if not any(record.rtype == QTYPE.A for record in newrr):
+                    return reply
                 reply.rr = newrr
 
                 real_addresses = [
