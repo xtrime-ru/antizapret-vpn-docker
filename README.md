@@ -97,6 +97,7 @@ This repo is based on idea from original [AntiZapret LXD image](https://bitbucke
   - [DNS](#dns)
     - [Adguard Upstream DNS](#adguard-upstream-dns)
     - [CDN + ECS](#cdn--ecs)
+  - [IPv6 via Tundra](#ipv6-via-tundra)
   - [OpenConnect (ocserv)](#openconnect-ocserv-1)
     - [User management](#user-management)
     - [Client setup](#client-setup-1)
@@ -137,7 +138,7 @@ https://t.me/antizapret_support
 1. AdGuard Home applies its DNS filters and forwards ordinary queries to CoreDNS. Domain-specific upstreams can resolve selected domains directly.
 2. CoreDNS tries the VPN exit nodes in order: `az-world` → `az-local` in Swarm, or only `az-local` in single-server Compose.
 3. Each exit node asks AdGuard using its ClientID. Domain exclusions take priority over ordinary includes. Without an exclusion, an include enables VPN routing; otherwise, `dnsmap` resolves through `az-resolver` and checks the returned IPv4 addresses against ASN and organization rules.
-4. For a match, `dnsmap` allocates virtual IPv4 addresses and creates iptables DNAT mappings to the real addresses. The default pools are `14.16.0.0/15` for the local exit and `14.18.0.0/15` for the world exit.
+4. For a match, `dnsmap` allocates virtual IPv4 addresses. The exit uses DNAT for IPv4 destinations and [Tundra](#ipv6-via-tundra) for IPv6 destinations. The default pools are `14.16.0.0/15` for the local exit and `14.18.0.0/15` for the world exit.
 5. CoreDNS tries the available exits in order. A routing refusal passes the query to the next upstream. A network timeout returns `SERVFAIL` until background checks mark the exit down.
 6. VPN clients route virtual addresses through the tunnel. Explicit IP/CIDR lists can also add routes for real addresses. See [Routing rules: include, exclude and ASN](#routing-rules-include-exclude-and-asn).
 7. Starting with version 6.13.0, VPN traffic in Swarm exits through `az-world` by default. More specific routes through `az-local` still take precedence. In single-server Compose, both names point to the same container.
@@ -163,7 +164,7 @@ both the local and world domain lists using the `14.16.0.0/15` range.
    ```bash
    git clone https://github.com/xtrime-ru/antizapret-vpn-docker.git antizapret
    cd antizapret
-   git checkout v6
+   git checkout v7
    ```
 2. Create docker-compose.override.yml with services you need. Minimal example with only wireguard:
 ```yml
@@ -207,6 +208,7 @@ Some of the sites, which use geoip to block users, will be proxied through **for
 1. [Secondary] Change hostnames of servers to az-local and az-world for ease of use: `hostnamectl set-hostname az-world`
 1. [Optionally] hub.docker.com can be unreachable on local hostings. Proxy can be used. See instructions: https://dockerhub.timeweb.cloud
     Alternatively images can be built locally on **both servers**: `docker compose --env-file compose.swarm.env build`
+1. For [IPv6 via Tundra](#ipv6-via-tundra), prepare `docker_gwbridge` on each IPv6 exit node before initializing or joining the swarm.
 1. [Primary]: `docker swarm init --advertise-addr <PRIMARY_SERVER_PUBLIC_IP_ADDRESS>`
 1. [Secondary]: Copy command from results  and run it on secondary node: `docker swarm join --token <TOKEN> <MANAGER_IP_ADDRESS>:<PORT>`
 1. [Primary]: Inspect swarm `docker node ls`
@@ -787,7 +789,7 @@ Restarting containers or updating the stack alone is insufficient: the existing 
 
 ## DNS resolving algorithm
 
-The diagrams show IPv4 (`A`) queries. AdGuard uses the ClientIDs `az-local`, `az-world` and `az-resolver` to apply different rules and upstreams to internal requests. AdGuard's default configuration disables `AAAA` responses.
+The diagrams show how the default configuration handles `A` queries. AdGuard uses the ClientIDs `az-local`, `az-world` and `az-resolver` to select filters and upstreams. See [IPv6 via Tundra](#ipv6-via-tundra) for the optional IPv6 lookup.
 
 ### Docker Swarm
 
@@ -846,13 +848,13 @@ flowchart TB
 ```
 
 1. `dnsmap` sends the original query to AdGuard using the DoH protocol over internal HTTP at `/dns-query/<CLIENT>`, with `<CLIENT>` set to `az-local` or `az-world`. The default AdGuard DoH port is `3000`.
-2. For that client, a matching domain include cancels AdGuard's default `REFUSED` rewrite unless an important exclusion also matches. If the response contains IPv4 addresses, `dnsmap` maps them immediately; it does not check ASN or query `az-resolver` in this branch.
+2. For that client, a matching domain include cancels AdGuard's default `REFUSED` rewrite unless an important exclusion also matches. A domain match skips the ASN check.
 3. If the first response is `REFUSED`, `dnsmap` sends the same original query with ClientID `az-resolver`. The default upstreams for this client are Cloudflare, Google and Quad9, rather than CoreDNS.
 4. A matching domain exclusion also returns `REFUSED` for `az-resolver`, stopping the ASN check after blocking the ordinary include at the first request. Other resolver errors are also returned without creating mappings.
-5. If direct resolution succeeds, `dnsmap` checks the returned IPv4 addresses in the MaxMind ASN database. If any address matches an ASN number, organization substring or organization regex, all IPv4 addresses in that response are mapped through this exit node. With no matching address, the original `REFUSED` is returned to CoreDNS.
-6. When mapping addresses, `dnsmap` removes CNAME records, replaces A records with virtual addresses under the original query name, and sets their TTL to 300 seconds. It installs DNAT mappings from the virtual addresses to the real addresses.
+5. If `az-resolver` returns IPv4 addresses, `dnsmap` checks them against the MaxMind ASN database. A match on any ASN number, organization substring or organization regex selects this exit. Otherwise, CoreDNS receives the original `REFUSED`.
+6. By default, `dnsmap` maps each IPv4 address using DNAT. With Tundra enabled, it also maps IPv6 addresses and lists the IPv6 destination first in each pair. In both cases the client receives virtual `A` records under the original query name with a TTL of 300 seconds and no CNAME records.
 
-For an `HTTPS` query, `dnsmap` uses a separate `A` lookup for ASN matching when the exit's ClientID returns `REFUSED`. It strips IPv4 and IPv6 address hints from returned HTTPS records and drops records that require those hints. An empty answer creates no mappings. A failure to install mappings returns `SERVFAIL`. The default address pools and rule files are described in [Routing rules: include, exclude and ASN](#routing-rules-include-exclude-and-asn).
+For an `HTTPS` or `SVCB` query, `dnsmap` uses a separate `A` lookup for ASN matching when the exit's ClientID returns `REFUSED`. It strips IPv4 and IPv6 address hints from both record types and drops records that require those hints. An empty answer creates no mappings. A failure to install mappings returns `SERVFAIL`. The default address pools and rule files are described in [Routing rules: include, exclude and ASN](#routing-rules-include-exclude-and-asn).
 
 ### CNAME resolution and direct exceptions
 
@@ -940,9 +942,10 @@ Queries for `direct.example.com` and its subdomains bypass domain and ASN routin
 ASN rules route domains through a VPN node based on the network that owns their resolved IPv4
 addresses. When the regular AdGuard request for `az-local` or `az-world` returns `REFUSED`,
 `dnsmap` resolves the domain directly through the `az-resolver` client and checks A
-records in the MaxMind ASN database. If at least one address matches a rule, all IPv4 addresses
-from that DNS response are mapped through the corresponding VPN node. If there are no A records
-or none of their networks match, the original filtered response is preserved.
+records in the MaxMind ASN database. A match selects the exit, which lists the IPv6 destination first if
+[Tundra](#ipv6-via-tundra) is ready. If none of the returned IPv4 addresses match, the exit
+returns `REFUSED`. A successful response with no A records skips the ASN check and allows
+an AAAA lookup for IPv6-only sites.
 
 Each non-empty line may contain:
 
@@ -1303,6 +1306,7 @@ You can define these variables in docker-compose.override.yml file for your need
 - `ROUTES` - container names and their routed addresses/subnets, used to maintain routes between VPN services, DNS and exit nodes.
 - `DOALL_DISABLED=` - skip list generation inside the container. Run one generator per `result` directory. If multiple containers share a directory, set `DOALL_DISABLED=1` on every reader. Swarm nodes with separate local directories can generate lists independently.
 - `IPTABLES_SAVE_DISABLED=` - skip iptables rules restore on startup and save on shutdown.
+- `IPV6_ENABLED=0` - set to `1` to list IPv6 destinations first for mapped domains. See [IPv6 via Tundra](#ipv6-via-tundra) for network requirements.
 - `WARP_ENABLED=0` - set to `1` to route exit-node traffic through Cloudflare WARP.
 - `WARP_PROTOCOL=WireGuard` - tunnel protocol: `WireGuard` or `MASQUE` (case-sensitive).
 - `WARP_PORT=500` - endpoint port, `1`–`65535`; `0` lets the client select its endpoint automatically. For MASQUE, normally use `443`.
@@ -1448,6 +1452,57 @@ ECS allow to provide client IP in DNS requests to upstream server and get correc
 ECS is disabled by default. The AdGuard entrypoint does not enable it automatically in either Docker Compose or Docker Swarm mode.
 
 To enable ECS, open the AdGuard Home DNS settings at `http://your-server-ip:3000/#dns`, enable EDNS Client Subnet, and replace the preconfigured example address `77.88.8.8` with an address appropriate for your location.
+
+## IPv6 via Tundra
+
+Tundra translates traffic from a virtual IPv4 address to the site's IPv6 address on the exit node. VPN clients need no IPv6 configuration.
+
+IPv6 is off by default. In `docker-compose.override.yml`, add `IPV6_ENABLED=1` to the existing environment of `az-local`. In Swarm you can enable it independently on `az-local`, `az-world` or both.
+
+```yaml
+services:
+  az-local:
+    environment:
+      - IPV6_ENABLED=1
+```
+
+Keep AdGuard DNS filtering enabled (`filtering_enabled: true`). Disabling it stops the routing rules and can expose real IPv6 addresses to VPN clients. The separate protection switch (`protection_enabled`) does not disable the `$dnsrewrite` rules.
+
+The default rule returns empty `AAAA` answers to VPN clients and allows `az-resolver` to look up IPv6 addresses. It does not remove `ipv6hint` from `HTTPS` or `SVCB` records. `dnsmap` removes these hints, but responses from AdGuard’s fallback servers bypass `dnsmap` and may include them.
+
+- For sites with both `A` and `AAAA` records, domain and IPv4 ASN rules select the exit first. If Tundra is ready, `dnsmap` queries `AAAA` through `az-resolver` and selects IPv6 addresses in `2000::/3`.
+- For IPv6-only sites, `dnsmap` can query `AAAA` after a successful `A` response with no IPv4 addresses (`NOERROR`). An error such as `SERVFAIL` skips this lookup.
+- Clients receive only virtual IPv4 addresses. For dual-stack sites, `dnsmap` alternates IPv6 and IPv4 destinations, starting with IPv6. It skips duplicates and appends any remaining addresses.
+
+For example, `14.16.0.2` may reach the site over IPv6 via Tundra and `14.16.0.3` over IPv4 via DNAT. Both use the same exit. Resolvers may reorder the addresses. The client application decides whether to try another address if the first connection fails.
+
+With `IPV6_ENABLED=1`, the exit requires IPv6 forwarding, a route and a working TUN device. With `WARP_ENABLED=1`, the route must use `CloudflareWARP`. A missing route or a route that bypasses WARP stops startup. The route lookup sends no traffic. Verify IPv6 Internet access yourself before enabling it, since an existing route does not guarantee connectivity.
+
+Setting `IPV6_ENABLED=0` removes saved IPv6 mappings at startup and keeps IPv4 mappings. Clients may cache the old virtual addresses for 300 seconds. Clear their DNS caches when switching off IPv6 to avoid reusing an old address for a different site.
+
+### Docker Compose
+
+The single-server setup uses only `az-local`. The extra Compose file passes through `/dev/net/tun`, enables IPv6 forwarding on `az-local` and enables IPv6 on the existing `default` network. Docker assigns an IPv6 subnet automatically. All services on this network keep IPv4 connectivity, so VPN clients can continue to access `*.antizapret` over IPv4. Include all three files every time you deploy or update the services.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.override.yml -f services/antizapret/docker-compose.tundra.yml up -d
+docker compose exec az-local ip -6 route get 2001:db8::1
+docker compose exec az-local cat /sys/class/net/tundra/carrier
+```
+
+With WARP enabled, look for `dev CloudflareWARP` in the route. A carrier value of `1` confirms that Tundra is attached to the TUN device.
+
+### Docker Swarm
+
+Use `compose.swarm.env` without the Tundra Compose file. The v7 `compose2swarm` tool enables IPv6 forwarding for each exit with `IPV6_ENABLED=1`. Each node hosting such an exit needs IPv6 connectivity, TUN support and a dual-stack `docker_gwbridge`. On an existing node, check that `docker network inspect docker_gwbridge --format '{{.EnableIPv6}}'` returns `true`.
+
+On a new node, create the bridge **before** `docker swarm init` or `docker swarm join`. Docker allocates both subnets automatically. Recreating an existing bridge requires a maintenance window.
+
+```bash
+docker network create --ipv6 \
+  -o com.docker.network.bridge.name=docker_gwbridge \
+  -o com.docker.network.bridge.enable_icc=false docker_gwbridge
+```
 
 ## OpenConnect (ocserv)
 
