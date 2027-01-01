@@ -8,6 +8,19 @@ import (
 	"github.com/moby/moby/client"
 )
 
+func TestAntizapretStartsBeforeAPIWithEmptyASN(t *testing.T) {
+	f := fixtureWithHost(t, "antizapret", `
+mkdir -p /root/antizapret/config/custom
+printf '\n' > /tmp/asn.txt
+exec /usr/local/lib/docktinel/entrypoint sh -c 'exec /init.sh > /tmp/startup.log'`, &container.HostConfig{
+		CapAdd: []string{"NET_ADMIN"},
+	}, "ASN_URL=file:///tmp/asn.txt", "ASN_FILES=/root/antizapret/result/asn.txt", "IPTABLES_SAVE_DISABLED=1")
+	f.runtime()
+	f.mustExec("grep", "-Fx", "Rules updated", "/tmp/startup.log")
+	f.mustExec("awk", "NF {exit 1}", "/root/antizapret/result/asn.txt")
+	f.mustExec("curl", "--retry", "3", "--retry-connrefused", "-fsS", "http://127.0.0.1/config-md5/")
+}
+
 func TestAntizapretDoallRecoversAfterSIGKILL(t *testing.T) {
 	f := newFixture(t, "antizapret", `
 cd /root/antizapret
@@ -26,7 +39,7 @@ cat > parse.sh <<'SH'
 printf '192.0.2.0/24\n' > result/ips.txt
 SH
 chmod +x download.sh parse.sh
-/usr/bin/doall
+/usr/bin/doall --defer-update
 exec sleep infinity
 `)
 	eventually(t, func(ctx context.Context) (int, error) {
@@ -136,6 +149,38 @@ cmp /dev/shm/.config_metadata /tmp/snapshot
 rm /root/antizapret/config/custom/new.txt
 /refresh-state.sh
 [[ "$(wc -l < /tmp/generations)" == 5 ]]
+`)
+}
+
+func TestAntizapretRefreshStateSettlesWithRealAPI(t *testing.T) {
+	// The mocked API in the test above hides changes that /update/ makes itself.
+	f := newFixture(t, "antizapret", `mkdir -p /root/antizapret/result /root/antizapret/config/custom
+printf 'DOALL_DISABLED=1\n' > /etc/default/antizapret
+printf 'example.org\nexample.net\n' > /root/antizapret/config/custom/include-hosts-custom.txt
+# Files saved on Windows must not look changed after the API has read them.
+printf '^example\\.org$\r\n\r\n' > /root/antizapret/config/custom/exclude-hosts-custom.txt
+CLIENT=az-local exec /opt/api/app`)
+	eventually(t, func(ctx context.Context) (int, error) {
+		_, code, err := f.exec(ctx, "curl", "-fsS", "http://127.0.0.1/config-md5/")
+		return code, err
+	}, func(code int) bool { return code == 0 })
+	f.mustExec("bash", "-euo", "pipefail", "-c", `
+list() { curl -fsS 'http://127.0.0.1/list/?file=/root/antizapret/config/custom/include-hosts-custom.txt'; }
+/refresh-state.sh
+list | grep -Fx '@@||example.net^$dnsrewrite,client=az-local'
+if list | grep -F example.org; then exit 1; fi
+before=$(curl -fsS http://127.0.0.1/config-md5/)
+# The API must not publish the checksum of patterns that it does not use yet.
+printf '(\n' > /root/antizapret/config/custom/exclude-hosts-custom.txt
+if curl -fsS -X POST http://127.0.0.1/doall/; then exit 1; fi
+[[ "$(curl -fsS http://127.0.0.1/config-md5/)" == "$before" ]]
+# Remove the exclusion and do what the File Browser hook does.
+: > /root/antizapret/config/custom/exclude-hosts-custom.txt
+curl -fsS -X POST http://127.0.0.1/doall/ > /dev/null
+[[ "$(curl -fsS http://127.0.0.1/config-md5/)" != "$before" ]]
+list | grep -Fx '@@||example.org^$dnsrewrite,client=az-local'
+/refresh-state.sh
+[[ ! -e /dev/shm/.config_prepared_md5 ]]
 `)
 }
 

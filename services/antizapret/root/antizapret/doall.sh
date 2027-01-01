@@ -9,7 +9,11 @@ if [ -s /etc/default/antizapret ]; then
     set +a
 fi
 
-function reload_dnsmap () {
+function reload_services () {
+    # refresh-state checks the input snapshot before calling /update/ itself.
+    if [[ $1 != --defer-update ]]; then
+        curl --noproxy '*' --connect-timeout 2 --max-time 10 -fsS http://127.0.0.1/update/ >/dev/null || exit 1
+    fi
     pkill -HUP -f '[d]nsmap' 2>/dev/null || true
 }
 
@@ -23,9 +27,8 @@ function cached_downloads_available () {
 }
 
 if [ -n "$DOALL_DISABLED" ]; then
-    echo "DoAll disabled. Reloading dnsmap only..."
-    /opt/api/app --publish-config-md5
-    reload_dnsmap
+    echo "List generation disabled. Reloading services..."
+    reload_services "$1"
     exit 0
 fi
 
@@ -41,10 +44,7 @@ if [ "$download_failed" = true ] && ! cached_downloads_available; then
 fi
 echo "run parse.sh" && ./parse.sh || exit 2
 
-/opt/api/app --publish-config-md5
-
-# dnsmap applies the new ASN list on the next lookup without a restart.
-reload_dnsmap
+reload_services "$1"
 
 echo "Rules updated"
 if [ "$download_failed" = true ]; then

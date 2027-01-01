@@ -99,7 +99,10 @@ func TestListSlowSourceDoesNotBlockAnotherRequest(t *testing.T) {
 }
 
 func TestEmptyFilterDoesNotStartGrep(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "exclude")
+	path := filepath.Join(t.TempDir(), customExclusions)
+	if filter, err := NewRegexFilter(path); err != nil || filter.cmd != nil {
+		t.Fatalf("missing custom filter: %v, %v", filter, err)
+	}
 	if err := os.WriteFile(path, []byte(" \n\t\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +126,8 @@ func TestEmptyFilterDoesNotStartGrep(t *testing.T) {
 
 func TestFilterReusesBuffersAcrossConcurrentBatches(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "exclude")
-	if err := os.WriteFile(path, []byte("^drop\\.\n"), 0600); err != nil {
+	const patterns = "^drop\\. \t\r\n\r\n"
+	if err := os.WriteFile(path, []byte(patterns), 0600); err != nil {
 		t.Fatal(err)
 	}
 	filter, err := NewRegexFilter(path)
@@ -131,6 +135,10 @@ func TestFilterReusesBuffersAcrossConcurrentBatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer filter.Close()
+	if got, err := os.ReadFile(path); err != nil || string(got) != patterns {
+		t.Fatalf("source changed: %q, %v", got, err)
+	}
+	_ = filter.Close() // The next batch must restart grep with the same patterns.
 	errors := make(chan error, 8)
 	for worker := 0; worker < 8; worker++ {
 		go func() {
