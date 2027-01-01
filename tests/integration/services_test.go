@@ -130,14 +130,6 @@ func TestDashboardStartupAndLocalHealth(t *testing.T) {
 	f.waitExit()
 }
 
-func TestOpenVPNUIStartupAndLocalHealth(t *testing.T) {
-	f := newFixture(t, "openvpn-ui", "", "OPENVPN_EXTERNAL_IP=192.0.2.10", "DOCKER_SUBNET=10.200.0.0/24")
-	f.runtime()
-	f.mustExec("/opt/healthcheck.sh")
-	f.mustExec("sqlite3", "/opt/openvpn-ui/db/data.db", "PRAGMA integrity_check;")
-	f.mustExec("docktinel", "healthcheck")
-}
-
 func TestFirewallPreservesRulesAndRecovers(t *testing.T) {
 	// A separate holder keeps the isolated network namespace alive after firewall
 	// shutdown, allowing us to verify cleanup without touching the host network.

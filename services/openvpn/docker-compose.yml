@@ -95,7 +95,7 @@ services:
     environment:
       - DOCKTINEL_STARTUP_TIMEOUT=10m
       - OPENVPN_ADMIN_USERNAME=admin
-      - OPENVPN_ADMIN_PASSWORD=gagaZush
+      - OPENVPN_ADMIN_PASSWORD
       - AZ_SUBNET=14.16.0.0
     depends_on:
       - az-local

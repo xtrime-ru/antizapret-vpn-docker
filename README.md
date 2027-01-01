@@ -1355,7 +1355,7 @@ You can define these variables in docker-compose.override.yml file for your need
 ### Openvpn-ui
 - `AZ_SUBNET=14.16.0.0` - base address of the virtual `/14` route pushed to clients; this UI setting is an address without a CIDR suffix.
 - `OPENVPN_ADMIN_USERNAME=` - replace default username with your username
-- `OPENVPN_ADMIN_PASSWORD=` - replace default password with your password
+- `OPENVPN_ADMIN_PASSWORD=` — Required on first start. Unset it afterwards to keep password changes made in the UI across restarts.
 - `OPENVPN_EXTERNAL_IP` - external ip of your server, by default detected automatically
 - `OPENVPN_DNS=14.16.0.1` - DNS address for clients. Must be in `AZ_SUBNET`
 - `OPENVPN_LOCAL_IP_RANGE=10.1.165.0` - subnet for ovpn clients. Subnet can be viewed in adguard journal or in ovpn-ui panel
