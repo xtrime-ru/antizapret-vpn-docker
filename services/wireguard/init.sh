@@ -178,6 +178,17 @@ update_db() {
 
     # migrate legacy wg0.json server and client entries if present
     if [ -f "$WG_JSON" ]; then
+        # Renaming a file that was not read would lose the server key and clients.
+        if ! jq -e '.server.privateKey and .clients' "$WG_JSON" > /dev/null; then
+            echo "Error: Could not read $WG_JSON; legacy clients were not migrated." >&2
+            return 1
+        fi
+        # The old server key would disconnect clients created after a failed migration.
+        if [ "$(sqlite3 "$DB_FILE" "SELECT count(*) FROM clients_table;")" -gt 0 ]; then
+            echo "Error: The database already has clients; $WG_JSON was not migrated." >&2
+            return 1
+        fi
+
         # server migration
         srv_priv=$(jq -r '.server.privateKey // empty' "$WG_JSON")
         srv_jc=$(jq -r '.server.jc // empty' "$WG_JSON")
@@ -248,8 +259,8 @@ update_db() {
                 fi
                 sqlite3 "$DB_FILE" "INSERT INTO
                   clients_table(user_id,interface_id,name,ipv4_address,ipv6_address, server_allowed_ips,persistent_keepalive,mtu,private_key,public_key,pre_shared_key,expires_at,enabled,created_at,updated_at${awg_keys})
-                  VALUES(1,'${interface_name}','$(sql_escape "$cname")','${caddr}','$(printf "$ipv6_prefix:%x" ${cid})','[]',${WG_PERSISTENT_KEEPALIVE},${MTU},'$(sql_escape "$cpriv")','$(sql_escape "$cpub")','$(sql_escape "$cpsk")',${cexpire},${c_enabled_val},'${ccreated}','${cupdated}'${awg_values});
-                "
+                  VALUES(1,'${interface_name}','$(sql_escape "$cname")','${caddr}','$(printf "$ipv6_prefix:%x" ${cid})','[]',${WG_PERSISTENT_KEEPALIVE:-0},${MTU},'$(sql_escape "$cpriv")','$(sql_escape "$cpub")','$(sql_escape "$cpsk")',${cexpire},${c_enabled_val},'${ccreated}','${cupdated}'${awg_values});
+                " || echo "Error: Client $cname was not migrated; see $WG_JSON.backup." >&2
             done
         fi
 
