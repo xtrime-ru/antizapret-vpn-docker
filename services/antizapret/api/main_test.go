@@ -180,3 +180,16 @@ func TestAdaptListRejectsConflictingModesBeforeLoadingSource(t *testing.T) {
 		})
 	}
 }
+
+func TestListDetectsJSONWithCharset(t *testing.T) {
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = io.WriteString(w, `["one.example","two.example"]`)
+	}))
+	defer source.Close()
+	response := httptest.NewRecorder()
+	adaptList(response, httptest.NewRequest("GET", "/list/?raw=1&filter_custom=0&url="+url.QueryEscape(source.URL), nil))
+	if response.Code != http.StatusOK || response.Body.String() != "one.example\ntwo.example\n" {
+		t.Fatalf("status=%d body=%q", response.Code, response.Body.String())
+	}
+}

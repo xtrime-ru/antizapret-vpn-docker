@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
@@ -418,7 +419,8 @@ func adaptList(w http.ResponseWriter, r *http.Request) {
 			reader = resp.Body
 		}
 
-		if resp.Header.Get("Content-Type") == "application/json" && req.Format == "" {
+		mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if mediaType == "application/json" && req.Format == "" {
 			req.Format = "json"
 		}
 
