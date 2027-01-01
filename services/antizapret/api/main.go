@@ -464,7 +464,7 @@ func adaptList(w http.ResponseWriter, r *http.Request) {
 	render := req.renderer()
 	writer := bufio.NewWriterSize(w, 32*1024)
 	var buffer []listRule
-	processBuffer := func() {
+	filterBuffer := func() {
 		excludeMatchersLock.RLock()
 		defer excludeMatchersLock.RUnlock()
 		var err error
@@ -480,6 +480,10 @@ func adaptList(w http.ResponseWriter, r *http.Request) {
 				abort(err)
 			}
 		}
+	}
+	processBuffer := func() {
+		// A stalled response must not block /update/ and other list requests.
+		filterBuffer()
 		for _, rule := range buffer {
 			started = true
 			if _, err := writer.WriteString(render(rule)); err != nil {
