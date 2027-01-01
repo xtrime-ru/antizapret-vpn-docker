@@ -1322,7 +1322,7 @@ You can define these variables in docker-compose.override.yml file for your need
 - `ADGUARDHOME_PORT=3000`
 - `ADGUARDHOME_USERNAME=admin`
 - `ADGUARDHOME_PASSWORD=`
-- `ADGUARDHOME_PASSWORD_HASH=` - hashed password, taken from the AdGuardHome.yaml file after the first run using `ADGUARDHOME_PASSWORD`. Dollar sign `$` in hash must be escaped with another dollar sign: `$$`
+- `ADGUARDHOME_PASSWORD_HASH=` - hashed password, taken from the AdGuardHome.yaml file after the first run using `ADGUARDHOME_PASSWORD`. Dollar sign `$` in hash must be escaped with another dollar sign: `$$`. Without `ADGUARDHOME_PASSWORD`, the maintenance job uses its own `zz-docktinel` account with a random password that changes on every start.
 
 ### CoreDNS: 
 - None

@@ -122,6 +122,23 @@ class ConfigMigrationTests(unittest.TestCase):
         )
         return json.loads(result.stdout)
 
+    def test_maintenance_account_does_not_displace_the_administrator(self):
+        # AdGuard saves users sorted by name and does not start with duplicates. After
+        # a rollback, an image without this account also renames the first user.
+        maintenance = "zz-docktinel"
+        for saved, username in ((["admin"], "operator"), (["operator", maintenance], "operator"),
+                                ([maintenance, "zzz"], "zzz"), (["zzz", "zzz"], "zzz")):
+            for maintenance_hash in ("new", ""):
+                with self.subTest(saved=saved, maintenance_hash=maintenance_hash):
+                    users = [{"name": name, "password": "old"} for name in saved]
+                    config = self.migrate({**self.config(), "users": users}, ADGUARDHOME_USERNAME=username,
+                                          ADGUARDHOME_PASSWORD_HASH="hash", MAINTENANCE_USERNAME=maintenance,
+                                          MAINTENANCE_PASSWORD_HASH=maintenance_hash)
+                    expected = [{"name": username, "password": "hash"}]
+                    if maintenance_hash:
+                        expected.append({"name": maintenance, "password": maintenance_hash})
+                    self.assertEqual(config["users"], expected)
+
     def config(self, fallback=None):
         config = json.loads(subprocess.check_output(
             [os.environ.get("YQ", "yq"), "-o=json", str(ROOT / "AdGuardHome.yaml")], text=True
@@ -169,6 +186,95 @@ class ConfigMigrationTests(unittest.TestCase):
             "https://dns.example/dns-query", "[/*.antizapret/]127.0.0.11",
         })
         self.assertEqual(self.migrate(config), config)
+
+
+class RoutesTests(unittest.TestCase):
+    def test_adguard_address_does_not_depend_on_line_breaks(self):
+        line = next(line for line in (ROOT / "entrypoint.sh").read_text().splitlines()
+                    if line.startswith("ADGUARD_ADDRESS="))
+        entries = ["ocserv:10.1.164.0/24;", "my-adguard:192.0.2.1;", "adguard:14.16.0.1;", "az-local:14.16.0.0/15;"]
+        for separator in ("\n", "", " "):
+            with self.subTest(separator=separator):
+                result = subprocess.run(["bash", "-c", line + '; printf "%s" "$ADGUARD_ADDRESS"'],
+                                        env={**os.environ, "ROUTES": separator.join(entries)},
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.stdout, "14.16.0.1", result.stderr)
+
+
+class FilterRefreshTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
+        (self.work / ".inited").touch()
+        (self.work / ".dns_dependencies").write_text('{"local":"10.0.0.1","world":"10.0.0.2","coredns":"10.0.0.3"}\n')
+        (self.work / "local-md5").write_text("local1\n")
+        (self.work / "world-md5").write_text("world1\n")
+        (self.work / ".config_md5").write_text("local1 world1\n")
+        curl = self.work / "curl"
+        curl.write_text('''#!/usr/bin/env bash
+while (($#)); do
+    case "$1" in http://*) url=$1 ;; --user) shift; user=$1 ;; esac
+    shift
+done
+case "$url" in
+    */control/clients)
+        [[ "$user" == "$EXPECTED_USER" ]] || exit 22
+        echo '{"clients":[{"name":"az-local","ids":["az-local","10.0.0.1"]},{"name":"az-world","ids":["az-world","10.0.0.2"]},{"name":"coredns","ids":["coredns","10.0.0.3"]}]}' ;;
+    */control/filtering/refresh) echo refresh >> "$WORK/refreshes"; printf '{}\\n200' ;;
+    */control/cache_clear) ;;
+    http://az-local.antizapret/config-md5/) cat "$WORK/local-md5" ;;
+    http://az-world.antizapret/config-md5/) cat "$WORK/world-md5" 2>/dev/null || exit 7 ;;
+    *) exit 22 ;;
+esac
+''')
+        getent = self.work / "getent"
+        getent.write_text('''#!/usr/bin/env bash
+case "$2" in az-local.*) echo 10.0.0.1 ;; az-world.*) echo 10.0.0.2 ;; coredns.*) echo 10.0.0.3 ;; esac
+''')
+        curl.chmod(0o755)
+        getent.chmod(0o755)
+
+    def run_refresh(self, password="secret", user=None):
+        script = (ROOT / "refresh-state.sh").read_text().replace("/dev/shm/", f"{self.work}/").replace(
+            "/root/dns-reload.sh", str(ROOT / "dns-reload.sh"))
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=5, env={
+            **os.environ, "PATH": f"{self.work}:{os.environ['PATH']}", "WORK": str(self.work),
+            "AZ_WORLD_ENABLED": "1", "ADGUARDHOME_PASSWORD": password,
+            "EXPECTED_USER": user or f"admin:{password}"}).returncode
+
+    def refreshes(self):
+        path = self.work / "refreshes"
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    def test_long_password(self):
+        # base64 wraps its output at 76 characters, which broke the header.
+        self.assertEqual(self.run_refresh("p" * 64), 0)
+
+    def test_maintenance_account_is_used_without_a_password(self):
+        (self.work / ".maintenance_login").write_text("zz-docktinel:random\n")
+        self.assertEqual(self.run_refresh("", user="zz-docktinel:random"), 0)
+
+    def test_local_changes_are_applied_while_world_is_unavailable(self):
+        (self.work / "world-md5").unlink()
+        self.assertNotEqual(self.run_refresh(), 0)
+        self.assertEqual(self.refreshes(), 0)
+
+        (self.work / "local-md5").write_text("local2\n")
+        self.assertNotEqual(self.run_refresh(), 0)
+        self.assertEqual(self.refreshes(), 2)
+        self.assertEqual((self.work / ".config_md5").read_text(), "local2 world1\n")
+        self.assertNotEqual(self.run_refresh(), 0)
+        self.assertEqual(self.refreshes(), 2)
+
+        # Only a changed world list needs another refresh after the recovery.
+        (self.work / "world-md5").write_text("world1\n")
+        self.assertEqual(self.run_refresh(), 0)
+        self.assertEqual(self.refreshes(), 2)
+        (self.work / "world-md5").write_text("world2\n")
+        self.assertEqual(self.run_refresh(), 0)
+        self.assertEqual(self.refreshes(), 4)
+        self.assertEqual((self.work / ".config_md5").read_text(), "local2 world2\n")
 
 
 class DNSReloadTests(unittest.TestCase):

@@ -4,10 +4,10 @@ set -eo pipefail
 INIT_FILE="/dev/shm/.inited"
 [ ! -f "$INIT_FILE" ] && exit 0;
 
-ADGUARDHOME_USERNAME=${ADGUARDHOME_USERNAME:-"admin"}
+LOGIN="${ADGUARDHOME_USERNAME:-admin}:$ADGUARDHOME_PASSWORD"
+# Created by entrypoint.sh when the administrator's password is unknown.
+[ ! -f /dev/shm/.maintenance_login ] || LOGIN=$(cat /dev/shm/.maintenance_login)
 ADGUARDHOME_PORT=${ADGUARDHOME_PORT:-"3000"}
-
-AUTH=$(echo -n "$ADGUARDHOME_USERNAME:$ADGUARDHOME_PASSWORD" | base64)
 
 DNS_DEPENDENCY_STATE_FILE=/dev/shm/.dns_dependencies
 source /root/dns-reload.sh
@@ -16,7 +16,7 @@ adguard_api() {
     local path=$1
     shift
     curl -fsS --connect-timeout 2 --max-time 15 \
-        "http://127.0.0.1:$ADGUARDHOME_PORT$path" -H "Authorization: Basic $AUTH" "$@"
+        "http://127.0.0.1:$ADGUARDHOME_PORT$path" --user "$LOGIN" "$@"
 }
 
 # resolve domain address to ip address
@@ -68,25 +68,28 @@ if [[ -f /dev/shm/.clients_cache_dirty ]]; then
     rm -f /dev/shm/.clients_cache_dirty
 fi
 
+OLD_MD5=$(cat /dev/shm/.config_md5 2>/dev/null || echo "")
 CONFIG_LOCAL=$(curl -fsS --connect-timeout 2 --max-time 5 "http://az-local.antizapret/config-md5/" || echo "")
 [ -n "$CONFIG_LOCAL" ] || exit 1
 NEW_MD5="$CONFIG_LOCAL"
 if [ "$AZ_WORLD_ENABLED" = "1" ]; then
     CONFIG_WORLD=$(curl -fsS --connect-timeout 2 --max-time 5 "http://az-world.antizapret/config-md5/" || echo "")
-    [ -n "$CONFIG_WORLD" ] || exit 1
-    NEW_MD5="$CONFIG_LOCAL $CONFIG_WORLD"
+    # Local edits must not wait for an unavailable world node. AdGuard keeps the
+    # saved copy of a list it cannot download.
+    NEW_MD5="$CONFIG_LOCAL ${CONFIG_WORLD:-${OLD_MD5#* }}"
 fi
-OLD_MD5=$(cat /dev/shm/.config_md5 2>/dev/null || echo "")
 
 if [ "$NEW_MD5" != "$OLD_MD5" ]; then
     echo "Config files changed"
 
     # AdGuard permits only one filter update at a time.
     for whitelist in false true; do
-        response=$(curl --connect-timeout 2 --max-time 60 -sS --write-out '\n%{http_code}' \
+        # Downloading and compiling large lists can take minutes on a small VPS. An
+        # interrupted request would repeat the whole refresh on every run.
+        response=$(curl --connect-timeout 2 --max-time 150 -sS --write-out '\n%{http_code}' \
             "http://127.0.0.1:$ADGUARDHOME_PORT/control/filtering/refresh" \
             -X POST -H 'Content-Type: application/json' \
-            -H "Authorization: Basic $AUTH" \
+            --user "$LOGIN" \
             --data-raw "{\"whitelist\":$whitelist}") || exit 1
 
         case "$response" in
@@ -104,3 +107,6 @@ if [ "$NEW_MD5" != "$OLD_MD5" ]; then
     adguard_api /control/cache_clear -X POST
     printf '%s\n' "$NEW_MD5" > /dev/shm/.config_md5
 fi
+
+# Keep reporting the missing node after applying local changes.
+[ "$AZ_WORLD_ENABLED" != "1" ] || [ -n "$CONFIG_WORLD" ]

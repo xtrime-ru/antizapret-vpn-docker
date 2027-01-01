@@ -11,7 +11,20 @@ if [[ -n $ADGUARDHOME_PASSWORD ]]; then
     ADGUARDHOME_PASSWORD_HASH=${ADGUARDHOME_PASSWORD_HASH#*:}
 fi
 
-ADGUARD_ADDRESS=$(echo "$ROUTES" | grep -E 'adguard:' | head -n1 | cut -d: -f2 | tr -d '[:space:];')
+# The maintenance job cannot log in without the administrator's password. Give it a
+# separate account with a new random password on every start. AdGuard sorts users by
+# name, and images without this account expect the administrator to be the first one.
+MAINTENANCE_USERNAME="zz-docktinel"
+MAINTENANCE_PASSWORD_HASH=""
+if [[ -z $ADGUARDHOME_PASSWORD ]]; then
+    MAINTENANCE_PASSWORD=$(head -c 32 /dev/urandom | md5sum | cut -d ' ' -f1)
+    (umask 077 && printf '%s\n' "$MAINTENANCE_USERNAME:$MAINTENANCE_PASSWORD" > /dev/shm/.maintenance_login)
+    MAINTENANCE_PASSWORD_HASH=$(htpasswd -B -C 10 -n -b "$MAINTENANCE_USERNAME" "$MAINTENANCE_PASSWORD")
+    MAINTENANCE_PASSWORD_HASH=${MAINTENANCE_PASSWORD_HASH#*:}
+fi
+
+# Entries are separated by semicolons; line breaks between them are optional.
+ADGUARD_ADDRESS=$(echo "$ROUTES" | tr -d '[:space:]' | tr ';' '\n' | sed -n 's/^adguard://p' | head -n1)
 if [[ ! "$ADGUARD_ADDRESS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
     echo "Error: ROUTES must contain adguard:<ipv4-address>;" >&2
     exit 1
@@ -92,6 +105,8 @@ fi
 ADGUARDHOME_PORT="$ADGUARDHOME_PORT" \
 ADGUARDHOME_USERNAME="$ADGUARDHOME_USERNAME" \
 ADGUARDHOME_PASSWORD_HASH="$ADGUARDHOME_PASSWORD_HASH" \
+MAINTENANCE_USERNAME="$MAINTENANCE_USERNAME" \
+MAINTENANCE_PASSWORD_HASH="$MAINTENANCE_PASSWORD_HASH" \
 AZ_LOCAL_HOST="$AZ_LOCAL_HOST" \
 AZ_WORLD_CLIENT_IDS="$AZ_WORLD_CLIENT_IDS" \
 COREDNS_HOST="$COREDNS_HOST" \
@@ -105,8 +120,12 @@ yq -i '
     .http.doh.insecure_enabled=true |
     .dns.use_private_ptr_resolvers=false |
     .dns.local_ptr_upstreams=[] |
+    .users |= map(select(.name != strenv(MAINTENANCE_USERNAME))) |
     .users[0].name=strenv(ADGUARDHOME_USERNAME) |
     .users[0].password=strenv(ADGUARDHOME_PASSWORD_HASH) |
+    .users |= unique_by(.name) |
+    with(select(strenv(MAINTENANCE_PASSWORD_HASH) != "");
+        .users += [{"name": strenv(MAINTENANCE_USERNAME), "password": strenv(MAINTENANCE_PASSWORD_HASH)}]) |
     (.clients.persistent[] | select(.name == "az-local") | .ids) = (["az-local", strenv(AZ_LOCAL_HOST)] | map(select(. != ""))) |
     (.clients.persistent[] | select(.name == "az-world") | .ids) = env(AZ_WORLD_CLIENT_IDS) |
     (.clients.persistent[] | select(.name == "coredns") | .ids) = (["coredns", strenv(COREDNS_HOST)] | map(select(. != ""))) |

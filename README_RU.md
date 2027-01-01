@@ -1311,7 +1311,7 @@ docker compose --env-file compose.swarm.env config | docker run --pull always --
 - `ADGUARDHOME_PORT=3000`
 - `ADGUARDHOME_USERNAME=admin`
 - `ADGUARDHOME_PASSWORD=`
-- `ADGUARDHOME_PASSWORD_HASH=` - хешированный пароль, берется из файла AdGuardHome.yaml после первого запуска с использованием `ADGUARDHOME_PASSWORD`. Знак доллара `$` в хеше должен быть экранирован вторым знаком доллара: `$$`
+- `ADGUARDHOME_PASSWORD_HASH=` - хешированный пароль, берется из файла AdGuardHome.yaml после первого запуска с использованием `ADGUARDHOME_PASSWORD`. Знак доллара `$` в хеше должен быть экранирован вторым знаком доллара: `$$`. Если `ADGUARDHOME_PASSWORD` не задан, фоновая задача работает под отдельной учётной записью `zz-docktinel` со случайным паролем, который меняется при каждом запуске.
 
 ### CoreDNS:
 - Нет
