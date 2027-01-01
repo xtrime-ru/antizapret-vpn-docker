@@ -178,6 +178,40 @@ update_db() {
 
     # migrate legacy wg0.json server and client entries if present
     if [ -f "$WG_JSON" ]; then
+        if ! jq -se '
+            def present: type == "string" and test("\\S");
+            def keys_ok: (.privateKey | present) and (.publicKey | present);
+            length == 1 and (.[0] |
+                (.server | keys_ok) and
+                (.clients | type == "object" or type == "array") and
+                all(.clients[]; keys_ok and (.name | present) and (.address | present)
+                    and (.preSharedKey | present) and (.enabled | type == "boolean")
+                    and (.createdAt | present) and (.updatedAt | present)))
+        ' "$WG_JSON" >/dev/null; then
+            echo "Error: Invalid server or client data in $WG_JSON" >&2
+            return 1
+        fi
+
+        # If the process stopped after COMMIT, only the backup rename is pending.
+        local digest imported
+        digest=$(sha256sum < "$WG_JSON") || return 1
+        digest=${digest%% *}
+        imported=$(sqlite3 -bail "$DB_FILE" "
+            CREATE TABLE IF NOT EXISTS antizapret_wg0_import (id INTEGER PRIMARY KEY, digest TEXT NOT NULL);
+            SELECT digest FROM antizapret_wg0_import WHERE id=1;") || return 1
+        if [[ "$imported" == "$digest" ]]; then
+            mv -f "$WG_JSON" "$WG_JSON.backup" || return 1
+            return 0
+        fi
+
+        # Never replace the key used by clients created after an earlier upgrade.
+        local clients_cnt
+        clients_cnt=$(sqlite3 "$DB_FILE" "SELECT count(*) FROM clients_table;") || return 1
+        if [ "$clients_cnt" -gt 0 ]; then
+            echo "Error: The database already has clients; $WG_JSON was not migrated." >&2
+            return 1
+        fi
+
         # server migration
         srv_priv=$(jq -r '.server.privateKey // empty' "$WG_JSON")
         srv_jc=$(jq -r '.server.jc // empty' "$WG_JSON")
@@ -189,7 +223,10 @@ update_db() {
         srv_h2=$(jq -r '.server.h2 // empty' "$WG_JSON")
         srv_h3=$(jq -r '.server.h3 // empty' "$WG_JSON")
         srv_h4=$(jq -r '.server.h4 // empty' "$WG_JSON")
-        if [ -n "$srv_priv" ]; then
+        # Keep the server key and all clients in a single transaction. On error
+        # sqlite3 -bail closes the database without committing a partial import.
+        set -o pipefail
+        {
             srv_pub=$(jq -r '.server.publicKey // empty' "$WG_JSON")
 
             update_query="UPDATE interfaces_table SET"
@@ -205,21 +242,11 @@ update_db() {
             [ -n "$srv_h3" ] && update_query+=" , h3='${srv_h3}'"
             [ -n "$srv_h4" ] && update_query+=" , h4='${srv_h4}'"
             update_query+=" WHERE name='${interface_name}';"
-            sqlite3 "$DB_FILE" "$update_query"
-        fi
+            printf 'BEGIN;\n%s\n' "$update_query"
 
-        # client migration (only if table currently empty to avoid duplicates)
-        # ensure clients_table exists before attempting to insert
-        if sqlite3 "$DB_FILE" "PRAGMA table_info('clients_table');" | grep -q .; then
-            clients_cnt=$(sqlite3 "$DB_FILE" "SELECT count(*) FROM clients_table;" )
-        else
-            clients_cnt=0
-        fi
-
-        if [ "$clients_cnt" -eq 0 ]; then
             ipv6_prefix=${INIT_IPV6_CIDR%:*}
             cid=1
-            jq -c '.clients[]' "$WG_JSON" | while read -r c; do
+            jq -c '.clients[]' "$WG_JSON" | while IFS= read -r c; do
                 ((cid += 1))
                 cname=$(echo "$c" | jq -r '.name')
                 caddr=$(echo "$c" | jq -r '.address')
@@ -246,12 +273,14 @@ update_db() {
                   awg_keys=''
                   awg_values=''
                 fi
-                sqlite3 "$DB_FILE" "INSERT INTO
+                printf '%s\n' "INSERT INTO
                   clients_table(user_id,interface_id,name,ipv4_address,ipv6_address, server_allowed_ips,persistent_keepalive,mtu,private_key,public_key,pre_shared_key,expires_at,enabled,created_at,updated_at${awg_keys})
-                  VALUES(1,'${interface_name}','$(sql_escape "$cname")','${caddr}','$(printf "$ipv6_prefix:%x" ${cid})','[]',${WG_PERSISTENT_KEEPALIVE},${MTU},'$(sql_escape "$cpriv")','$(sql_escape "$cpub")','$(sql_escape "$cpsk")',${cexpire},${c_enabled_val},'${ccreated}','${cupdated}'${awg_values});
+                  VALUES(1,'${interface_name}','$(sql_escape "$cname")','${caddr}','$(printf "$ipv6_prefix:%x" ${cid})','[]',${WG_PERSISTENT_KEEPALIVE:-0},${MTU},'$(sql_escape "$cpriv")','$(sql_escape "$cpub")','$(sql_escape "$cpsk")',${cexpire},${c_enabled_val},'${ccreated}','${cupdated}'${awg_values});
                 "
-            done
-        fi
+            done || exit 1
+            echo "INSERT OR REPLACE INTO antizapret_wg0_import VALUES (1, '$digest');"
+            echo 'COMMIT;'
+        } | sqlite3 -bail "$DB_FILE" || return 1
 
         mv -f "$WG_JSON" "$WG_JSON.backup"
     fi
@@ -259,7 +288,7 @@ update_db() {
 
 if [ -f "$DB_FILE" ]; then
     # Subsequent start: update DB before server starts
-    update_db
+    update_db || exit 1
 else
     # First start: server creates DB via migrations, then we update hooks and
     # send SIGTERM to PID 1 (tini) to restart the container so the server
