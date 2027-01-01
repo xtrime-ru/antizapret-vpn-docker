@@ -222,6 +222,9 @@ EOF
 $site_address {
 EOF
         write_tls_policy "$PROXY_HOST"
+        if [ "$internal_host" = "adguard.antizapret" ]; then
+            echo '  respond /dns-query* 403' >>"$CONFIG_FILE"
+        fi
         cat <<EOF >>"$CONFIG_FILE"
   header {
     -X-Frame-Options
