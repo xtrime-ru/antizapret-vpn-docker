@@ -165,4 +165,4 @@ if ! timeout --foreground --kill-after=5s 5m /usr/bin/doall --defer-update; then
     fi
 fi
 
-exec /usr/bin/dnsmap -a 0.0.0.0 --iprange "$AZ_SUBNET" --asn-file "$ASN_FILES"
+exec /usr/bin/dnsmap --tcp -a 0.0.0.0 --iprange "$AZ_SUBNET" --asn-file "$ASN_FILES"

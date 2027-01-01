@@ -149,7 +149,9 @@ class ProxyResolver(BaseResolver):
                         continue
                     parts = line.split(None, 1)
                     asn_match = re.fullmatch(r'(?:AS)?([0-9]+)', parts[0], re.IGNORECASE)
-                    if asn_match:
+                    # A bare number followed by text can be an organization name.
+                    if asn_match and (len(parts) == 1 or parts[0].lower().startswith('as')
+                                      or parts[1].startswith(('domain:', 'regexp:'))):
                         asn = int(asn_match[1])
                         if len(parts) == 1:
                             asn_rules[asn] = line
