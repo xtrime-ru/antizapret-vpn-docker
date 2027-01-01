@@ -289,6 +289,9 @@ func TestOcservLoadsListsPublishedWhileWaitingForCertificate(t *testing.T) {
 		NetworkMode: "none", CapAdd: []string{"NET_ADMIN"},
 	}, "HTTPS_CERT_DIR=/tmp/certs", "CERT_WAIT_TIMEOUT=15")
 	f.mustExec("bash", "-euo", "pipefail", "-c", `
+ip link add eth0 type dummy
+ip addr add 192.0.2.2/24 dev eth0
+ip link set eth0 up
 result=/opt/antizapret/result
 mkdir -p "$result" "$HTTPS_CERT_DIR" /tmp/probe-bin
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=test.example -keyout /tmp/test.key -out /tmp/test.crt 2>/dev/null
@@ -312,6 +315,10 @@ md5sum "$result/ips.txt" | cut -d ' ' -f1 > "$result/.ips-md5"
 mv /tmp/test.key "$HTTPS_CERT_DIR/certificate.key"
 mv /tmp/test.crt "$HTTPS_CERT_DIR/certificate.crt"
 wait "$pid"
+iptables -t nat -C POSTROUTING -s 10.1.164.0/24 -d 192.0.2.0/24 -j masq_not_local
+iptables -t nat -C masq_not_local -p tcp --dport 53 -j RETURN
+iptables -t nat -C masq_not_local -p udp --dport 53 -j RETURN
+iptables -t nat -C masq_not_local -j MASQUERADE
 grep -Fx 'route = 192.0.2.0/24' /run/ocserv/config-per-group/az
 cmp "$result/.ips-md5" /dev/shm/.config_md5
 /healthcheck.sh
