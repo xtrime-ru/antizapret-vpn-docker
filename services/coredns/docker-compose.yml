@@ -2,7 +2,7 @@ services:
   coredns:
     entrypoint: ["/usr/local/lib/docktinel/entrypoint"]
     command: ["/coredns", "-conf", "/Corefile"]
-    image: xtrime/antizapret-vpn-coredns:6.13.0
+    image: xtrime/antizapret-vpn-coredns:7.0.0-alpha.1
     hostname: coredns.antizapret
     restart: unless-stopped
     init: true

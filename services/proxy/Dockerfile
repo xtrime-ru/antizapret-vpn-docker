@@ -3,7 +3,7 @@ ARG DOCKTINEL_IMAGE=ghcr.io/xtrime-ru/docktinel:0.3.1
 
 FROM ${DOCKTINEL_IMAGE} AS docktinel
 
-FROM xtrime/antizapret-vpn:6.13.0 AS antizapret
+FROM xtrime/antizapret-vpn:7.0.0-alpha.1 AS antizapret
 
 FROM ${IMAGE} AS builder
 FROM alpine:3.23

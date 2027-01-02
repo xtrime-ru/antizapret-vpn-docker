@@ -222,7 +222,7 @@ Docker swarm используется для построения единой �
 8. [Первичный] Добавьте метки для узлов `docker node update --label-add location=local az-local && docker node update --label-add location=world az-world`
 9. [Первичный]: запустите swarm. Последний Compose-файл добавляет `az-world` и разделяет диапазон адресов между двумя узлами выхода:
    ```shell
-   docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:6 compose2swarm | docker stack deploy --prune -c - antizapret
+   docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:7 compose2swarm | docker stack deploy --prune -c - antizapret
    ```
 10. [Первичный]: Docker Swarm не поддерживает передачу устройств хоста в сервисы так же, как Docker Compose, поэтому для работы VPN-контейнеров требуются DKMS-модули ядра:
     - [Включение OpenVPN Data Channel Offload (DCO)](#включение-openvpn-data-channel-offload-dco)
@@ -493,8 +493,8 @@ services:
    ```shell
    git pull --rebase
    docker compose --env-file compose.swarm.env pull
-   docker pull xtrime/antizapret-vpn:6
-   docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:6 compose2swarm | docker stack deploy --prune -c - antizapret
+   docker pull xtrime/antizapret-vpn:7
+   docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:7 compose2swarm | docker stack deploy --prune -c - antizapret
    docker system prune -af
    ```
 
@@ -773,7 +773,7 @@ docker exec "$ADGUARD_ID" ping -c 4 -W 2 az-world.antizapret
    ```
 4. Заново разверните весь стек с изменённой конфигурацией:
    ```shell
-   docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:6 compose2swarm | docker stack deploy --prune -c - antizapret
+   docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:7 compose2swarm | docker stack deploy --prune -c - antizapret
    ```
 5. Проверьте связь с `az-world` и обновление его фильтров в AdGuard.
 
@@ -1227,7 +1227,7 @@ docker compose restart az-local
 
 - Режим Swarm, выполнять на primary/manager-узле
 ```shell
-docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:6 compose2swarm | docker stack deploy --prune -c - antizapret
+docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:7 compose2swarm | docker stack deploy --prune -c - antizapret
 docker service update --force antizapret_az-local
 docker service update --force antizapret_az-world
 ```
@@ -1281,7 +1281,7 @@ UDP-порты MASQUE нужно добавить в его firewall-фильт�
 Примените override обычной командой развёртывания:
 
 ```shell
-docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:6 compose2swarm | docker stack deploy --prune -c - antizapret
+docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:7 compose2swarm | docker stack deploy --prune -c - antizapret
 ```
 
 ## Переменные окружения

@@ -220,7 +220,7 @@ Some of the sites, which use geoip to block users, will be proxied through **for
 1. [Primary] Add labels for nodes `docker node update --label-add location=local az-local && docker node update --label-add location=world az-world`
 1. [Primary]: start swarm. The last Compose file adds `az-world` and splits the address range between both exit nodes:
    ```shell
-   docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:6 compose2swarm | docker stack deploy --prune -c - antizapret
+   docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:7 compose2swarm | docker stack deploy --prune -c - antizapret
    ```
 1. [Primary]: Docker Swarm does not support passing host devices to services in the same way as Docker Compose, so VPN containers require DKMS kernel modules:
     - [Enable OpenVPN Data Channel Offload (DCO)](#enable-openvpn-data-channel-offload-dco)
@@ -494,8 +494,8 @@ stalls can override these in their Caddy configuration.
    ```shell
    git pull --rebase
    docker compose --env-file compose.swarm.env pull
-   docker pull xtrime/antizapret-vpn:6
-   docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:6 compose2swarm | docker stack deploy --prune -c - antizapret
+   docker pull xtrime/antizapret-vpn:7
+   docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:7 compose2swarm | docker stack deploy --prune -c - antizapret
    docker system prune -af
    ```
 
@@ -781,7 +781,7 @@ To apply the workaround:
    ```
 4. Redeploy the entire stack with the updated configuration:
    ```shell
-   docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:6 compose2swarm | docker stack deploy --prune -c - antizapret
+   docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:7 compose2swarm | docker stack deploy --prune -c - antizapret
    ```
 5. Check connectivity to `az-world` and whether its AdGuard filters update.
 
@@ -1237,7 +1237,7 @@ docker compose restart az-local
 
 - Swarm mode, run on the primary/manager node
 ```shell
-docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:6 compose2swarm | docker stack deploy --prune -c - antizapret
+docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:7 compose2swarm | docker stack deploy --prune -c - antizapret
 docker service update --force antizapret_az-local
 docker service update --force antizapret_az-world
 ```
@@ -1291,7 +1291,7 @@ The same `WARP_ENABLED=1` setting works for `az-local` and `az-world` in Swarm.
 Apply the override using the regular deployment command:
 
 ```shell
-docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:6 compose2swarm | docker stack deploy --prune -c - antizapret
+docker compose --env-file compose.swarm.env config | docker run --pull always --rm -i xtrime/antizapret-vpn:7 compose2swarm | docker stack deploy --prune -c - antizapret
 ```
 
 
